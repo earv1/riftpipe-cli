@@ -8,6 +8,8 @@ mod share;
 
 
 use std::sync::Arc;
+use std::path::PathBuf;
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use riftpipe::file_types::text::EgWalkerText;
 use riftpipe::net::negotiate::negotiate_link;
@@ -20,10 +22,379 @@ use riftpipe::sync::mirror::TextPeer;
 use riftpipe::sync::pipe::{run_pipe_reconnecting, Role};
 use riftpipe::sync::workspace::Workspace;
 
-/// Parsed CLI options for `pipe share`/`pipe join`/`connect`.
+#[derive(Parser, Debug)]
+#[command(
+    name = "riftpipe",
+    version,
+    about = "Collaborative peer-to-peer sync pipe",
+    subcommand_required = false
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Eg-walker text convergence demo (offline)
+    Text,
+    /// Share a file or folder via an expiring invite link (inv1.…)
+    Share(share::ShareCliArgs),
+    /// Join a shared file or folder from an invite link (continuous or --once)
+    Join(share::JoinCliArgs),
+    /// Inspect or stop registered shares on this device
+    Shares(share::SharesArgs),
+    /// Inspect or revoke authorized peers on a share
+    Peers(share::PeersArgs),
+    /// Manage expiring invite links (inv1.…)
+    Invite(invite::InviteArgs),
+    /// Print (creating if absent) the device id for `<dir>/.device`
+    #[command(name = "device-id")]
+    DeviceId {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: String,
+    },
+    /// Queue a device revoke for the running restricted admin peer
+    Revoke(AdminDeviceArgs),
+    /// Queue a device grant for the running restricted admin peer
+    Grant(AdminDeviceArgs),
+    /// Queue a resync for the running peer on `<dir>`
+    Resync {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+    },
+    /// Delegate claim authority to another device id
+    #[command(name = "delegate-claim")]
+    DelegateClaim {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Target device id (64 hex chars)
+        #[arg(value_name = "DEVICE_ID")]
+        device_id: String,
+        /// Force delegation
+        #[arg(long)]
+        force: bool,
+    },
+    /// Claim admin ownership of a board directory
+    Claim {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Force claim
+        #[arg(long)]
+        force: bool,
+    },
+    /// List pending join requests on a running restricted peer
+    Requests(AuthViewArgs),
+    /// List authorized members on a running restricted peer
+    Members(AuthViewArgs),
+    /// Inspect or set the general-access mode (`restricted|viewer|editor`)
+    Access(AccessArgs),
+    /// Approve a pending join request by device id or safety code
+    Approve(ApproveArgs),
+    /// Low-level one-shot CRDT pipe (`pipe share` / `pipe join`)
+    Pipe(PipeArgs),
+    /// Host a gossip-mesh swarm for a file or folder
+    Host(HostArgs),
+    /// Tree-sync a folder with a peer (dial a ticket/link or `--accept` to host)
+    Connect(ConnectArgs),
+    /// Static-host a directory with SSE change events at `/events`
+    Serve {
+        /// Directory to serve
+        #[arg(value_name = "DIR")]
+        dir: String,
+        /// Port to bind on 127.0.0.1
+        #[arg(long, default_value_t = 8080, value_name = "PORT")]
+        port: u16,
+    },
+    /// Run a WebRTC signaling server
+    Signal {
+        /// Port to listen on
+        #[arg(long, default_value_t = 9000, value_name = "PORT")]
+        port: u16,
+    },
+    /// Run a local in-memory pkarr relay for testing or self-hosting
+    #[command(name = "pkarr-relay")]
+    PkarrRelay {
+        /// Port to listen on (0 = ephemeral)
+        #[arg(long, default_value_t = 0, value_name = "PORT")]
+        port: u16,
+        /// Bind address
+        #[arg(long, default_value = "127.0.0.1", value_name = "ADDR")]
+        bind: String,
+    },
+    /// Cross-stack WebRTC signaling bridge probe
+    #[command(name = "webrtc-echo")]
+    WebrtcEcho {
+        /// Room name
+        #[arg(value_name = "ROOM", default_value = "")]
+        room: String,
+        /// Signaling server WebSocket URL
+        #[arg(long, default_value = "ws://127.0.0.1:9000", value_name = "WS_URL")]
+        signal: String,
+        /// Message to send
+        #[arg(long, default_value = "hello-from-native", value_name = "TEXT")]
+        send: String,
+    },
+    /// Query rows of a table (`<dir>/<table>/<id>/row.toml`) as JSON lines
+    Query(QueryArgs),
+    /// Run or manage the on-demand (or --always-on) encrypted board server
+    Server(ServerArgs),
+}
+
+#[derive(Args, Debug)]
+struct AdminDeviceArgs {
+    /// Override machine-local state directory
+    #[arg(long, value_name = "PATH")]
+    state_dir: Option<PathBuf>,
+    /// `[<dir>] <device-id>`
+    #[arg(value_name = "ARG")]
+    pos: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+struct AuthViewArgs {
+    /// Board directory
+    #[arg(value_name = "DIR")]
+    dir: Option<PathBuf>,
+    /// Override machine-local state directory
+    #[arg(long, value_name = "PATH")]
+    state_dir: Option<PathBuf>,
+    /// Output JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct AccessArgs {
+    /// Override machine-local state directory
+    #[arg(long, value_name = "PATH")]
+    state_dir: Option<PathBuf>,
+    /// `[<dir>] [restricted|viewer|editor]`
+    #[arg(value_name = "ARG")]
+    pos: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+struct ApproveArgs {
+    /// Override machine-local state directory
+    #[arg(long, value_name = "PATH")]
+    state_dir: Option<PathBuf>,
+    /// `[<dir>] <device-id|safety-code>`
+    #[arg(value_name = "ARG")]
+    pos: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+struct PipeCommonArgs {
+    /// Use framed pipe mode instead of file-mirror mode
+    #[arg(long)]
+    pipe: bool,
+    /// Use RAM-backed workspace
+    #[arg(long)]
+    memory: bool,
+    /// Write a one-line status to `<path>` for tmux to display
+    #[arg(long, value_name = "PATH")]
+    metrics: Option<String>,
+    /// Path to riftpipe.toml manifest
+    #[arg(long, value_name = "PATH")]
+    manifest: Option<String>,
+    /// Path to in-memory process file
+    #[arg(long, value_name = "PATH")]
+    process: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct PipeArgs {
+    #[command(subcommand)]
+    command: PipeCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum PipeCommand {
+    /// Serve a file or directory over a one-shot iroh pipe
+    Share {
+        /// File or directory to share
+        #[arg(value_name = "FILE|DIR")]
+        file: String,
+        #[command(flatten)]
+        common: PipeCommonArgs,
+        /// Also print the secret-bearing ticket to stderr
+        #[arg(long)]
+        print_ticket: bool,
+    },
+    /// Join a one-shot iroh pipe with a ticket
+    Join {
+        /// Ticket from `pipe share`
+        #[arg(value_name = "TICKET")]
+        ticket: String,
+        /// File or directory to sync
+        #[arg(value_name = "FILE|DIR")]
+        file: String,
+        #[command(flatten)]
+        common: PipeCommonArgs,
+    },
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct MeshCommonArgs {
+    /// Write a one-line status to `<path>` for tmux to display
+    #[arg(long, value_name = "PATH")]
+    metrics: Option<String>,
+    /// Path to riftpipe.toml manifest
+    #[arg(long, value_name = "PATH")]
+    manifest: Option<String>,
+    /// Path to in-memory process file
+    #[arg(long, value_name = "PATH")]
+    process: Option<String>,
+    /// Signaling server WebSocket URL (for WebRTC connection-ids)
+    #[arg(long, value_name = "WS_URL")]
+    signal: Option<String>,
+    /// Device-linking auth: sign writes and reject unauthorized ones
+    #[arg(long)]
+    restricted: bool,
+    /// Founder only: hex device ids to authorize (as Members) at startup (repeatable)
+    #[arg(long, value_name = "DEVICE_ID")]
+    grant: Vec<String>,
+    /// Display name on the broadcast join request (for `--restricted` joiners)
+    #[arg(long, value_name = "TEXT")]
+    name: Option<String>,
+    /// Forget `<dir>/.riftpipe-host` and mint a new board identity + link
+    #[arg(long)]
+    new_board: bool,
+    /// General-access mode to set at startup (`restricted|viewer|editor`)
+    #[arg(long, value_name = "MODE")]
+    access: Option<String>,
+    /// Peer discovery mode (`n0|dht|both`)
+    #[arg(long, value_name = "MODE")]
+    discovery: Option<String>,
+    /// Custom pkarr relay URL or `none` (repeatable)
+    #[arg(long = "pkarr-relay", value_name = "URL|none")]
+    pkarr_relays: Vec<String>,
+    /// Also put/get the board record on the BitTorrent DHT directly
+    #[arg(long)]
+    direct_dht: bool,
+    /// Also print the secret-bearing ticket to stderr
+    #[arg(long)]
+    print_ticket: bool,
+    /// Separate machine-local state directory from synced content
+    #[arg(long, value_name = "PATH")]
+    state_dir: Option<String>,
+    /// Explicitly treat the target path as a single file
+    #[arg(long)]
+    file: bool,
+    /// Repeatable glob patterns to include even if ignored
+    #[arg(long, value_name = "GLOB")]
+    include: Vec<String>,
+    /// Repeatable glob patterns to exclude from sync
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// Disable built-in default ignore rules (alias: `--include-ignored`)
+    #[arg(long = "no-default-ignore", alias = "include-ignored")]
+    no_default_ignore: bool,
+    /// Sync until verified convergence, then exit 0
+    #[arg(long)]
+    once: bool,
+}
+
+#[derive(Args, Debug)]
+struct HostArgs {
+    /// File or directory to host
+    #[arg(value_name = "FILE|DIR")]
+    path: String,
+    #[command(flatten)]
+    common: MeshCommonArgs,
+}
+
+#[derive(Args, Debug)]
+struct ConnectArgs {
+    /// `<ticket|browser-link|connection-id> <dir>` (or `<dir>` with `--accept`)
+    #[arg(value_name = "ARG")]
+    pos: Vec<String>,
+    /// Host a gossip-mesh swarm for `<dir>`
+    #[arg(long)]
+    accept: bool,
+    #[command(flatten)]
+    common: MeshCommonArgs,
+}
+
+fn parse_where_clause(raw: &str) -> Result<(String, String), String> {
+    raw.split_once('=')
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .ok_or_else(|| format!("invalid --where {raw:?}: expected field=value"))
+}
+
+#[derive(Args, Debug)]
+struct QueryArgs {
+    /// Board directory
+    #[arg(value_name = "DIR")]
+    dir: PathBuf,
+    /// Table directory name inside `<DIR>`
+    #[arg(value_name = "TABLE")]
+    table: String,
+    /// Filter rows by `field=value` (repeatable)
+    #[arg(long = "where", value_name = "FIELD=VALUE", value_parser = parse_where_clause)]
+    filters: Vec<(String, String)>,
+    /// Sort by field name
+    #[arg(long, value_name = "FIELD")]
+    sort: Option<String>,
+    /// Sort descending
+    #[arg(long)]
+    desc: bool,
+    /// Limit number of returned rows
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
+}
+
+#[derive(Args, Debug)]
+#[command(
+    after_help = "Required environment (server daemon):\n  ADMIN_TOKEN          Admin bearer token (>= 32 bytes)\n  SERVER_STORAGE_KEY   64-hex (32-byte) key for encrypted storage\n  DATA_DIR or S3_*     Local directory or S3-compatible object storage"
+)]
+struct ServerArgs {
+    /// Keep relay-only sessions open for all enrolled boards and flush dirty state after quiet intervals and on shutdown
+    #[arg(long)]
+    always_on: bool,
+    #[command(subcommand)]
+    command: Option<ServerCommand>,
+}
+
+#[derive(Subcommand, Debug)]
+enum ServerCommand {
+    /// Enroll a board directory with a remote server
+    Add {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Server wake URL
+        #[arg(long, value_name = "WAKE_URL")]
+        url: String,
+        /// Admin bearer token
+        #[arg(long, value_name = "ADMIN_TOKEN")]
+        token: String,
+    },
+    /// Remove a board directory from a remote server
+    Remove {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Optional admin bearer token
+        #[arg(long, value_name = "ADMIN_TOKEN")]
+        token: Option<String>,
+    },
+    /// Check remote server status for a board directory
+    Status {
+        /// Board directory
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+    },
+}
+
+/// Internal runtime options shared by `pipe`, `host`, and `connect`.
 #[derive(Clone, Default)]
 struct Opts {
-    pos: Vec<String>,
     pipe: bool,
     memory: bool,
     accept: bool,
@@ -31,151 +402,61 @@ struct Opts {
     manifest: Option<String>,
     process: Option<String>,
     signal: Option<String>,
-    /// Device-linking auth (mesh): sign our writes and reject unsigned/
-    /// unauthorized ones. Identity persists in `<dir>/.device`.
     restricted: bool,
-    /// Founder only: hex device ids to authorize (as Members) at startup.
     grant: Vec<String>,
-    /// `--restricted` joiner only: display name on the broadcast join request.
     name: Option<String>,
-    /// `connect --accept` only: forget `<dir>/.riftpipe-host` and mint a new
-    /// identity + board secret (a new link), instead of resuming the old board.
     new_board: bool,
-    /// `connect --accept` only: the general-access mode to set at startup (implies auth).
     access: Option<String>,
-    /// `connect` only: `--discovery n0|dht|both` (see `net::rendezvous`).
     discovery: Option<String>,
-    /// `connect` only: `--pkarr-relay <url>|none`, repeatable (board-record relays).
     pkarr_relays: Vec<String>,
-    /// `connect` only: `--direct-dht` — also put/get the board record on the
-    /// BitTorrent DHT directly (client-only node; off by default).
     direct_dht: bool,
-    /// `pipe share` / `connect --accept` only: also print the ticket to stderr. Off by default: the
-    /// ticket carries the board secret, and stderr ends up in logs (`<dir>.ticket` has it).
     print_ticket: bool,
-    /// Optional external state directory (`--state-dir <path>`), separating riftpipe's
-    /// machine-local state from the synced content directory/file.
     state_dir: Option<String>,
-    /// Explicitly treat the target path as a single file (`--file`).
     file: bool,
-    /// `connect` / `host`: repeatable glob patterns to include even if ignored (`--include <glob>`).
     include: Vec<String>,
-    /// `connect` / `host`: repeatable glob patterns to exclude from sync (`--exclude <glob>`).
     exclude: Vec<String>,
-    /// `connect` / `host`: disable built-in default ignore rules (`--no-default-ignore`, alias `--include-ignored`).
     no_default_ignore: bool,
-    /// `connect <ticket> <dir>`: sync until verified convergence, then exit 0 (`--once`).
     once: bool,
 }
 
-/// Parse `args[2..]` into positionals + flags. `--metrics`/`--manifest`/
-/// `--process`/`--signal` each take a value.
-fn parse(args: &[String]) -> Opts {
-    parse_slice(&args[2.min(args.len())..])
-}
-
-/// Parse a flag/positional slice (starting after the subcommand) into [`Opts`].
-fn parse_slice(args: &[String]) -> Opts {
-    let mut o = Opts {
-        pos: Vec::new(),
-        pipe: false,
-        memory: false,
-        accept: false,
-        metrics: None,
-        manifest: None,
-        process: None,
-        signal: None,
-        restricted: false,
-        grant: Vec::new(),
-        name: None,
-        new_board: false,
-        access: None,
-        discovery: None,
-        pkarr_relays: Vec::new(),
-        direct_dht: false,
-        print_ticket: false,
-        state_dir: None,
-        file: false,
-        include: Vec::new(),
-        exclude: Vec::new(),
-        no_default_ignore: false,
-        once: false,
-    };
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--pipe" => o.pipe = true,
-            "--memory" => o.memory = true,
-            "--accept" => o.accept = true,
-            "--restricted" => o.restricted = true,
-            "--new-board" => o.new_board = true,
-            "--direct-dht" => o.direct_dht = true,
-            "--print-ticket" => o.print_ticket = true,
-            "--file" => o.file = true,
-            "--no-default-ignore" | "--include-ignored" => o.no_default_ignore = true,
-            "--once" => o.once = true,
-            "--include" => {
-                if let Some(v) = args.get(i + 1).cloned() {
-                    o.include.push(v);
-                }
-                i += 1;
-            }
-            "--exclude" => {
-                if let Some(v) = args.get(i + 1).cloned() {
-                    o.exclude.push(v);
-                }
-                i += 1;
-            }
-            "--state-dir" => {
-                o.state_dir = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--grant" => {
-                if let Some(v) = args.get(i + 1).cloned() {
-                    o.grant.push(v);
-                }
-                i += 1;
-            }
-            "--name" => {
-                o.name = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--access" => {
-                o.access = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--metrics" => {
-                o.metrics = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--manifest" => {
-                o.manifest = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--process" => {
-                o.process = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--signal" => {
-                o.signal = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--discovery" => {
-                o.discovery = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "--pkarr-relay" => {
-                if let Some(v) = args.get(i + 1).cloned() {
-                    o.pkarr_relays.push(v);
-                }
-                i += 1;
-            }
-            s if s.starts_with("--") => {}
-            s => o.pos.push(s.to_string()),
+impl Opts {
+    fn from_pipe(common: PipeCommonArgs, print_ticket: bool) -> Self {
+        Self {
+            pipe: common.pipe,
+            memory: common.memory,
+            metrics: common.metrics,
+            manifest: common.manifest,
+            process: common.process,
+            print_ticket,
+            ..Default::default()
         }
-        i += 1;
     }
-    o
+
+    fn from_mesh(common: MeshCommonArgs, accept: bool) -> Self {
+        Self {
+            accept,
+            metrics: common.metrics,
+            manifest: common.manifest,
+            process: common.process,
+            signal: common.signal,
+            restricted: common.restricted,
+            grant: common.grant,
+            name: common.name,
+            new_board: common.new_board,
+            access: common.access,
+            discovery: common.discovery,
+            pkarr_relays: common.pkarr_relays,
+            direct_dht: common.direct_dht,
+            print_ticket: common.print_ticket,
+            state_dir: common.state_dir,
+            file: common.file,
+            include: common.include,
+            exclude: common.exclude,
+            no_default_ignore: common.no_default_ignore,
+            once: common.once,
+            ..Default::default()
+        }
+    }
 }
 
 /// Load the manifest: `--manifest <path>` if given, else `<dir>/riftpipe.toml`,
@@ -211,56 +492,38 @@ fn discovery_config(opts: &Opts) -> Result<riftpipe::net::rendezvous::DiscoveryC
 
 /// `riftpipe query <dir> <table> [--where field=value]... [--sort field] [--desc] [--limit n]`:
 /// print the table's rows (`<dir>/<table dir>/<id>/row.toml`) as JSON lines, typed by the
-/// `[[table]]` hints in `<dir>/riftpipe.toml`. Read-only. Parses `args[2..]` itself (`parse`
-/// would take flag values as positionals).
-fn query_cmd(args: &[String]) {
+/// `[[table]]` hints in `<dir>/riftpipe.toml`. Read-only.
+fn query_cmd(args: QueryArgs) {
     use riftpipe::file_types::record::rows::{run_query, scan, Query};
     use riftpipe::sync::manifest::TableSpec;
-    fn usage() -> ! {
-        eprintln!("usage: riftpipe query <dir> <table> [--where field=value]... [--sort field] [--desc] [--limit n]");
+    if !riftpipe::file_types::record::rows::is_confined_dir(&args.table) {
+        eprintln!(
+            "[riftpipe] query: table {:?} must be a relative name inside <dir> (not absolute, no '..' or leading '.')",
+            args.table
+        );
         std::process::exit(2);
     }
-    let mut pos: Vec<&str> = Vec::new();
-    let mut q = Query::default();
-    let mut it = args.iter().skip(2);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--where" => {
-                let Some((k, v)) = it.next().and_then(|kv| kv.split_once('=')) else { usage() };
-                q.filters.push((k.to_string(), v.to_string()));
-            }
-            "--sort" => q.sort = Some(it.next().cloned().unwrap_or_else(|| usage())),
-            "--desc" => q.desc = true,
-            "--limit" => q.limit = Some(it.next().and_then(|n| n.parse().ok()).unwrap_or_else(|| usage())),
-            s if s.starts_with("--") => usage(),
-            s => pos.push(s),
-        }
-    }
-    let [dir, table] = pos.as_slice() else { usage() };
-    if !riftpipe::file_types::record::rows::is_confined_dir(table) {
-        eprintln!("[riftpipe] query: table {table:?} must be a relative name inside <dir> (not absolute, no '..' or leading '.')");
-        std::process::exit(2);
-    }
-    let root = std::path::Path::new(dir);
-    let manifest = riftpipe::sync::manifest::load_or_default(&root.join("riftpipe.toml")).unwrap_or_else(|e| {
+    let q = Query {
+        filters: args.filters,
+        sort: args.sort,
+        desc: args.desc,
+        limit: args.limit,
+    };
+    let manifest = riftpipe::sync::manifest::load_or_default(&args.dir.join("riftpipe.toml")).unwrap_or_else(|e| {
         eprintln!("[riftpipe] query: {e}");
         std::process::exit(1);
     });
-    let spec = manifest.table(table).cloned().unwrap_or_else(|| TableSpec::new(table));
-    let rows = scan(root, &spec).unwrap_or_else(|e| {
+    let spec = manifest
+        .table(&args.table)
+        .cloned()
+        .unwrap_or_else(|| TableSpec::new(&args.table));
+    let rows = scan(&args.dir, &spec).unwrap_or_else(|e| {
         eprintln!("[riftpipe] query: {e}");
         std::process::exit(1);
     });
     for row in run_query(rows, &q) {
         println!("{}", serde_json::to_string(&row).expect("a row serializes"));
     }
-}
-
-/// Find `--flag value` in args, returning the value that follows the flag.
-fn flag_value(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1).cloned())
 }
 
 /// Where the in-memory `process` file goes: `--process <path>`, else `process`
@@ -274,92 +537,54 @@ fn process_path(opts: &Opts, manifest: &Manifest) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str).unwrap_or("help") {
-        "text" => demo_text(),
+    let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        let _ = Cli::command().print_help();
+        println!();
+        return;
+    };
+
+    match command {
+        Command::Text => demo_text(),
         // Print (creating if absent) the device id for `<dir>/.device` — so a
         // founder can `--grant` it. The seed stays local; only the public id prints.
-        "device-id" => {
-            match args.get(2) {
-                Some(dir) => {
-                    let _ = std::fs::create_dir_all(dir);
-                    match riftpipe::sync::mesh::load_or_create_device(std::path::Path::new(dir)) {
-                        Ok(key) => {
-                            let id: String = key.id().iter().map(|b| format!("{b:02x}")).collect();
-                            println!("{id}");
-                        }
-                        Err(e) => {
-                            eprintln!("[riftpipe] device-id: {dir}/.device: {e}");
-                            std::process::exit(1);
-                        }
-                    }
+        Command::DeviceId { dir } => {
+            let _ = std::fs::create_dir_all(&dir);
+            match riftpipe::sync::mesh::load_or_create_device(std::path::Path::new(&dir)) {
+                Ok(key) => {
+                    let id: String = key.id().iter().map(|b| format!("{b:02x}")).collect();
+                    println!("{id}");
                 }
-                None => eprintln!("usage: riftpipe device-id <dir>"),
+                Err(e) => {
+                    eprintln!("[riftpipe] device-id: {dir}/.device: {e}");
+                    std::process::exit(1);
+                }
             }
         }
         // Live admin commands on a running `connect … --restricted` peer: queue a
         // revoke/grant by appending to <dir>/.riftpipe-control, which the running
         // mesh loop polls once a second (`riftpipe::sync::control`).
-        "revoke" | "grant" => {
-            let verb = args[1].clone();
-            let (state_dir, pos) = split_state_dir_flag(&args[2..]);
-            let parsed = match (state_dir, pos.as_slice()) {
-                (Some(sd), [id]) if hex_to_32(id).is_some() => Some((sd, *id)),
-                (Some(sd), [_, id]) if hex_to_32(id).is_some() => Some((sd, *id)),
-                (None, [dir, id]) if hex_to_32(id).is_some() => Some((std::path::PathBuf::from(dir), *id)),
-                _ => None,
-            };
-            match parsed {
-                Some((path, id)) => {
-                    match riftpipe::sync::control::append(&path, &verb, id) {
-                        Ok(()) => println!("queued `{verb} {id}` for the running restricted peer on {}", path.display()),
-                        Err(e) => eprintln!("[riftpipe] {verb} failed: {e}"),
-                    }
-                }
-                None => eprintln!("usage: riftpipe {verb} [<dir>] <device-id> [--state-dir <path>]   # applied by the running `connect … --restricted` admin peer"),
-            }
-        }
-        "resync" => {
-            match args.get(2) {
-                Some(dir) if !dir.starts_with('-') && args.len() == 3 => {
-                    let path = std::path::PathBuf::from(dir);
-                    match riftpipe::sync::control::request_resync(&path) {
-                        Ok(()) => println!("queued `resync` for the running peer on {}", path.display()),
-                        Err(e) => {
-                            eprintln!("[riftpipe] resync failed: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                }
-                _ => {
-                    eprintln!("usage: riftpipe resync <dir>");
-                    std::process::exit(2);
+        Command::Revoke(a) => cmd_admin_device("revoke", a),
+        Command::Grant(a) => cmd_admin_device("grant", a),
+        Command::Resync { dir } => {
+            match riftpipe::sync::control::request_resync(&dir) {
+                Ok(()) => println!("queued `resync` for the running peer on {}", dir.display()),
+                Err(e) => {
+                    eprintln!("[riftpipe] resync failed: {e}");
+                    std::process::exit(1);
                 }
             }
         }
-        "delegate-claim" => {
-            let mut force = false;
-            let mut pos = Vec::new();
-            for a in &args[2..] {
-                if a == "--force" {
-                    force = true;
-                } else if a.starts_with('-') {
-                    eprintln!("[riftpipe] delegate-claim: unknown flag {a}");
-                    std::process::exit(2);
-                } else {
-                    pos.push(a.as_str());
-                }
-            }
-            let [dir, id] = pos.as_slice() else {
-                eprintln!("usage: riftpipe delegate-claim <dir> <device-id> [--force]");
-                std::process::exit(2);
-            };
-            let Some(target) = hex_to_32(id) else {
+        Command::DelegateClaim {
+            dir,
+            device_id,
+            force,
+        } => {
+            let Some(target) = hex_to_32(&device_id) else {
                 eprintln!("[riftpipe] delegate-claim: invalid device-id (expected 64 hex chars)");
                 std::process::exit(2);
             };
-            let path = std::path::PathBuf::from(dir);
-            match riftpipe::sync::mesh::delegate_claim_dir(&path, target, force) {
+            match riftpipe::sync::mesh::delegate_claim_dir(&dir, target, force) {
                 Ok(token) => println!("{token}"),
                 Err(e) => {
                     eprintln!("[riftpipe] delegate-claim: {e}");
@@ -367,27 +592,10 @@ async fn main() {
                 }
             }
         }
-        "claim" => {
-            let mut force = false;
-            let mut pos = Vec::new();
-            for a in &args[2..] {
-                if a == "--force" {
-                    force = true;
-                } else if a.starts_with('-') {
-                    eprintln!("[riftpipe] claim: unknown flag {a}");
-                    std::process::exit(2);
-                } else {
-                    pos.push(a.as_str());
-                }
-            }
-            let [dir] = pos.as_slice() else {
-                eprintln!("usage: riftpipe claim <dir> [--force]");
-                std::process::exit(2);
-            };
-            let path = std::path::PathBuf::from(dir);
-            match riftpipe::sync::mesh::claim_dir(&path, force) {
-                Ok(true) => println!("queued claim for the running peer on {}", path.display()),
-                Ok(false) => println!("claimed board in {}", path.display()),
+        Command::Claim { dir, force } => {
+            match riftpipe::sync::mesh::claim_dir(&dir, force) {
+                Ok(true) => println!("queued claim for the running peer on {}", dir.display()),
+                Ok(false) => println!("claimed board in {}", dir.display()),
                 Err(e) => {
                     eprintln!("[riftpipe] claim: {e}");
                     std::process::exit(1);
@@ -396,59 +604,19 @@ async fn main() {
         }
         // Read-only views of a running restricted peer's auth state, written to
         // <dir>/.riftpipe-auth.json by the mesh loop (`riftpipe::sync::control`).
-        "requests" | "members" => {
-            let verb = args[1].as_str();
-            let (state_dir, raw_pos) = split_state_dir_flag(&args[2..]);
-            let json = raw_pos.contains(&"--json");
-            let pos: Vec<&str> = raw_pos.into_iter().filter(|a| *a != "--json").collect();
-            let path = match (state_dir, pos.first()) {
-                (Some(sd), _) => sd,
-                (None, Some(dir)) => std::path::PathBuf::from(dir),
-                (None, None) => {
-                    eprintln!("usage: riftpipe requests|members <dir> [--state-dir <path>] [--json]");
-                    std::process::exit(2);
-                }
-            };
-            let Some(state) = riftpipe::sync::control::read_state(&path) else {
-                eprintln!("[riftpipe] no auth state in {} — run `riftpipe connect … --restricted` on it first", path.display());
-                std::process::exit(1);
-            };
-            if let Some(w) = riftpipe::sync::control::stale_warning(&path, &state) {
-                eprintln!("{w}");
-            }
-            if json {
-                println!("{}", state.get(verb).cloned().unwrap_or(serde_json::json!([])));
-            } else if verb == "requests" {
-                let lines = riftpipe::sync::control::format_requests(&state);
-                if lines.is_empty() {
-                    eprintln!("no pending requests");
-                }
-                if riftpipe::sync::control::inbox_overflowed(&state) {
-                    eprintln!(
-                        "[riftpipe] warning: the request list overflowed this session — some requests were dropped; \
-                         approve by device id, not safety code"
-                    );
-                }
-                for line in lines {
-                    println!("{line}");
-                }
-            } else {
-                for line in riftpipe::sync::control::format_members(&state) {
-                    println!("{line}");
-                }
-            }
-        }
+        Command::Requests(a) => cmd_auth_view("requests", a),
+        Command::Members(a) => cmd_auth_view("members", a),
         // The general-access dial of a running Admin peer: print it, or queue a change
         // through the same control file `grant`/`revoke` use.
-        "access" => {
-            let (state_dir, pos) = split_state_dir_flag(&args[2..]);
-            let (path, mode_arg) = match (state_dir, pos.as_slice()) {
+        Command::Access(a) => {
+            let pos: Vec<&str> = a.pos.iter().map(String::as_str).collect();
+            let (path, mode_arg) = match (a.state_dir, pos.as_slice()) {
                 (Some(sd), []) => (sd, None),
                 (Some(sd), [m]) if riftpipe_core::security::epoch::AccessMode::parse(m).is_some() => (sd, Some(*m)),
                 (Some(sd), [_dir]) => (sd, None),
                 (Some(sd), [_dir, m]) => (sd, Some(*m)),
-                (None, [dir]) => (std::path::PathBuf::from(dir), None),
-                (None, [dir, m]) => (std::path::PathBuf::from(dir), Some(*m)),
+                (None, [dir]) => (PathBuf::from(dir), None),
+                (None, [dir, m]) => (PathBuf::from(dir), Some(*m)),
                 _ => {
                     eprintln!("usage: riftpipe access [<dir>] [restricted|viewer|editor] [--state-dir <path>]");
                     std::process::exit(2);
@@ -493,9 +661,9 @@ async fn main() {
         }
         // Resolve a device id or safety code against the running peer's auth
         // state, then queue it through the same control file `grant`/`revoke` use.
-        "approve" => {
-            let (state_dir, pos) = split_state_dir_flag(&args[2..]);
-            let (path, target) = match (state_dir, pos.as_slice()) {
+        Command::Approve(a) => {
+            let pos: Vec<&str> = a.pos.iter().map(String::as_str).collect();
+            let (path, target) = match (a.state_dir, pos.as_slice()) {
                 (Some(sd), [t, rest @ ..]) if !rest.is_empty() || riftpipe::sync::control::resolve_approve_target(None, t).is_ok() || hex_to_32(t).is_some() => {
                     if rest.is_empty() {
                         (sd, (*t).to_string())
@@ -511,7 +679,7 @@ async fn main() {
                 }
                 (Some(sd), [t]) => (sd, (*t).to_string()),
                 (None, [dir, rest @ ..]) if !rest.is_empty() => {
-                    (std::path::PathBuf::from(dir), rest.concat())
+                    (PathBuf::from(dir), rest.concat())
                 }
                 _ => {
                     eprintln!("usage: riftpipe approve [<dir>] <device-id|safety-code> [--state-dir <path>]");
@@ -545,14 +713,14 @@ async fn main() {
                 }
             }
         }
-        "share" => std::process::exit(share::cmd_share(&args[2..]).await),
-        "join" => std::process::exit(share::cmd_join(&args[2..]).await),
-        "shares" => std::process::exit(share::cmd_shares(&args[2..]).await),
-        "peers" => std::process::exit(share::cmd_peers(&args[2..]).await),
-        "pipe" => std::process::exit(cmd_pipe(&args[2..]).await),
-        "host" => {
-            let mut opts = parse(&args);
-            opts.accept = true;
+        Command::Share(args) => std::process::exit(share::cmd_share(args).await),
+        Command::Join(args) => std::process::exit(share::cmd_join(args).await),
+        Command::Shares(args) => std::process::exit(share::cmd_shares(args).await),
+        Command::Peers(args) => std::process::exit(share::cmd_peers(args).await),
+        Command::Invite(args) => std::process::exit(invite::run(args).await),
+        Command::Pipe(args) => std::process::exit(cmd_pipe(args).await),
+        Command::Host(args) => {
+            let opts = Opts::from_mesh(args.common, true);
             let discovery = match discovery_config(&opts) {
                 Ok(d) => d,
                 Err(e) => {
@@ -564,20 +732,13 @@ async fn main() {
                 eprintln!("[riftpipe] --once is only supported when joining a board: riftpipe connect <ticket> <dir> --once");
                 std::process::exit(2);
             }
-            let res = match opts.pos.first() {
-                Some(path) => connect_accept(path, &opts, discovery).await,
-                None => {
-                    eprintln!("usage: riftpipe host <file|dir> [--state-dir <path>] [--file] [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--new-board] [--restricted | --access <restricted|viewer|editor>] [--discovery n0|dht|both] [--pkarr-relay <url>|none]... [--print-ticket]");
-                    return;
-                }
-            };
-            if let Err(e) = res {
+            if let Err(e) = connect_accept(&args.path, &opts, discovery).await {
                 eprintln!("[riftpipe] host failed: {e}");
                 std::process::exit(1);
             }
         }
-        "connect" => {
-            let opts = parse(&args);
+        Command::Connect(args) => {
+            let opts = Opts::from_mesh(args.common, args.accept);
             let discovery = match discovery_config(&opts) {
                 Ok(d) => d,
                 Err(e) => {
@@ -590,20 +751,20 @@ async fn main() {
                 std::process::exit(2);
             }
             let res = if opts.accept {
-                match opts.pos.first() {
+                match args.pos.first() {
                     Some(dir) => connect_accept(dir, &opts, discovery).await,
                     None => {
                         eprintln!("usage: riftpipe connect --accept <dir> [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--new-board] [--metrics <path>] [--discovery n0|dht|both] [--pkarr-relay <url>|none]... [--print-ticket]");
-                        return;
+                        std::process::exit(2);
                     }
                 }
             } else {
-                match (opts.pos.first(), opts.pos.get(1)) {
+                match (args.pos.first(), args.pos.get(1)) {
                     (Some(target), Some(dir)) => connect_dial(target, dir, &opts, discovery).await,
                     _ => {
                         eprintln!("usage: riftpipe connect <ticket|browser-link|connection-id> <dir> [--once] [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--signal ws://…] [--metrics <path>] [--discovery n0|dht|both] [--pkarr-relay <url>|none]...");
                         eprintln!("       riftpipe connect --accept <dir> [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--new-board] [--metrics <path>] [--discovery n0|dht|both] [--pkarr-relay <url>|none]...");
-                        return;
+                        std::process::exit(2);
                     }
                 }
             };
@@ -612,30 +773,21 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        "serve" => {
-            let dir = args.get(2).cloned().unwrap_or_default();
-            let port = flag_value(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(8080);
-            if dir.is_empty() {
-                eprintln!("usage: riftpipe serve <dir> [--port 8080]");
-            } else {
-                // The HTTP server is synchronous (tiny_http); run it off the async
-                // runtime so a future sync task can share the process.
-                let res = tokio::task::spawn_blocking(move || serve_dir(&dir, port)).await;
-                if let Ok(Err(e)) = res {
-                    eprintln!("[serve] failed: {e}");
-                }
+        Command::Serve { dir, port } => {
+            // The HTTP server is synchronous (tiny_http); run it off the async
+            // runtime so a future sync task can share the process.
+            let res = tokio::task::spawn_blocking(move || serve_dir(&dir, port)).await;
+            if let Ok(Err(e)) = res {
+                eprintln!("[serve] failed: {e}");
             }
         }
-        "signal" => {
-            let port = flag_value(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(9000);
+        Command::Signal { port } => {
             if let Err(e) = riftpipe::app::signal::serve(port).await {
                 eprintln!("[signal] serve failed: {e}");
             }
         }
-        "pkarr-relay" => {
+        Command::PkarrRelay { port, bind } => {
             use riftpipe::net::pkarr_relay::LocalPkarrRelay;
-            let port = flag_value(&args, "--port").and_then(|v| v.parse().ok()).unwrap_or(0u16);
-            let bind = flag_value(&args, "--bind").unwrap_or_else(|| "127.0.0.1".into());
             let addr = format!("{bind}:{port}");
             if !riftpipe::net::pkarr_relay::is_loopback_bind(&addr) {
                 eprintln!(
@@ -659,11 +811,8 @@ async fn main() {
         }
         // Cross-stack bridge probe: connect to a browser peer via the signaling
         // server, send a message, print the one received. Used by the e2e test.
-        "webrtc-echo" => {
+        Command::WebrtcEcho { room, signal, send } => {
             use riftpipe::net::Link;
-            let room = args.get(2).cloned().unwrap_or_default();
-            let signal = flag_value(&args, "--signal").unwrap_or_else(|| "ws://127.0.0.1:9000".to_string());
-            let send = flag_value(&args, "--send").unwrap_or_else(|| "hello-from-native".to_string());
             match riftpipe::net::webrtc::connect_via_signaling(&signal, &room).await {
                 Ok(mut link) => {
                     let _ = link.send(send.into_bytes()).await;
@@ -678,159 +827,107 @@ async fn main() {
                 Err(e) => eprintln!("webrtc-echo: connect failed: {e}"),
             }
         }
-        "query" => query_cmd(&args),
-        "invite" => std::process::exit(invite::run(&args).await),
-        "server" => cmd_server(&args).await,
-        _ => {
-            eprintln!("riftpipe — collaborative pipe");
-            eprintln!("usage:");
-            eprintln!("  riftpipe text                # eg-walker convergence demo (offline)");
-            eprintln!("  riftpipe share <file|dir> [--mode rw|ro|drop] [--ttl 72h] [--uses 1] [--auto-approve] [--format text|md|json] [--name <label>] [--service]");
-            eprintln!("                                      # share a file or folder via an expiring invite link (inv1.…); prints invite to stdout");
-            eprintln!("  riftpipe join <inv1...> [dest] [--once] [--timeout 120s] [--file] [--name <label>] [--service]");
-            eprintln!("                                      # join a shared file or folder from an invite link (continuous or --once)");
-            eprintln!("  riftpipe shares <list|status|stop>  # inspect or stop registered shares on this device");
-            eprintln!("  riftpipe peers <list|revoke>        # inspect or revoke authorized peers on a share");
-            eprintln!("  riftpipe invite <add|list|revoke|create|serve|join>  # manage expiring invite links (inv1.…)");
-            eprintln!("  riftpipe pipe share <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>] [--print-ticket]");
-            eprintln!("                                      # writes the ticket to <file|dir>.ticket; --print-ticket also prints it (it holds the secret: keep it out of logs)");
-            eprintln!("  riftpipe pipe join <ticket> <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>]");
-            eprintln!("  riftpipe connect <ticket|browser-link|connection-id> <dir> [--once] [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--signal ws://127.0.0.1:9000] [--metrics <path>] [--discovery n0|dht|both] [--pkarr-relay <url>|none]...");
-            eprintln!("                                      # tree-sync a dir with a peer. a mesh ticket (from `connect --accept`, or a");
-            eprintln!("                                      # browser share link's hex ticket after '#') joins that folder's iroh-gossip");
-            eprintln!("                                      # mesh natively — same protocol browsers speak, no signaling server. anything");
-            eprintln!("                                      # else is a signaling connection-id — WebRTC via --signal (byte totals on exit)");
-            eprintln!("                                      # --once: sync until verified convergence (including large files), then exit 0");
-            eprintln!("                                      # --include <glob> / --exclude <glob>: repeatable filter rules (last match wins)");
-            eprintln!("                                      # --no-default-ignore (alias --include-ignored): disable built-in ignore list");
-            eprintln!("                                      # --restricted [--name <text>]: joins a restricted board and asks for access");
-            eprintln!("                                      # automatically — a signed request carrying <text> + a safety code to compare out-of-band");
-            eprintln!("  riftpipe connect --accept <dir> [--include <glob>]... [--exclude <glob>]... [--no-default-ignore] [--new-board] [--restricted | --access <restricted|viewer|editor>] [--grant <device-id>]... [--discovery n0|dht|both] [--pkarr-relay <url>|none]... [--print-ticket]");
-            eprintln!("                                      # host a gossip-mesh swarm for <dir>: writes a mesh ticket to <dir>.ticket that a browser OR CLI");
-            eprintln!("                                      # peer joins with `connect <ticket> <dir>` — one protocol, N peers, no signaling.");
-            eprintln!("                                      # --print-ticket: also print the ticket (it holds the board secret — logs keep it)");
-            eprintln!("                                      # <dir> is the same board across restarts (identity persists in <dir>/.riftpipe-host)");
-            eprintln!("                                      # --new-board: forget <dir>/.riftpipe-host and mint a new board/link");
-            eprintln!("                                      #   a --restricted host also resumes its trust log + epochs (<dir>/.riftpipe-sync/<board>/auth.state)");
-            eprintln!("                                      # --restricted: only devices the founder grants can READ or write — content is sealed under a rotating epoch key");
-            eprintln!("                                      # --access viewer: anyone with the link can VIEW; only granted/approved devices edit (editor: anyone edits; restricted = --restricted)");
-            eprintln!("                                      #   --access sets a board with no stored setting; after that `riftpipe access <dir> <mode>` changes it");
-            eprintln!("                                      # --grant <id> authorizes a device at startup (get one via `device-id <dir>`)");
-            eprintln!("                                      # --discovery dht: find peers via a sealed board record on pkarr relays / BitTorrent DHT — nothing published to n0 DNS (relays still carry traffic)");
-            eprintln!("                                      #   (default n0; both = n0 DNS + the board record); --pkarr-relay <url> replaces the default relays, `none` = no relays");
-            eprintln!("                                      #   --direct-dht: also use the BitTorrent DHT directly (off by default). It binds a random UDP");
-            eprintln!("                                      #   port, contacts the public bootstrap hosts (router.bittorrent.com, dht.transmissionbt.com,");
-            eprintln!("                                      #   dht.libtorrent.org, relay.pkarr.org) and runs client-only: it answers/stores nothing for others");
-            eprintln!("  riftpipe device-id <dir>            # print (creating if absent) this device's id for <dir> — share it to be --grant'ed");
-            eprintln!("  riftpipe revoke <dir> <device-id>    # remove a device from a running restricted board (rotates the read key)");
-            eprintln!("  riftpipe grant <dir> <device-id>     # authorize a device on a running restricted board");
-            eprintln!("  riftpipe resync <dir>          # queue a manual resync on a running peer");
-            eprintln!("  riftpipe requests <dir> [--json]     # list a running restricted board's pending join requests");
-            eprintln!("  riftpipe approve <dir> <device-id|safety-code>  # grant a pending join request, by id or safety code");
-            eprintln!("  riftpipe members <dir> [--json]      # list a running restricted board's authorized devices");
-            eprintln!("  riftpipe access <dir> [restricted|viewer|editor]  # show or change a running board's general access (Admin; restricted rotates the read key)");
-            eprintln!("  riftpipe delegate-claim <dir> <device-id> [--force]  # issue a one-time creator delegation token (d1.…) for a peer to claim the board");
-            eprintln!("  riftpipe claim <dir> [--force]      # claim a creator-bound board as its creator (--force cancels an unused delegation)");
-            eprintln!("  riftpipe serve <dir> [--port 8080]  # static-host a folder + SSE change events at /events");
-            eprintln!("                                      # (pipe share/join a folder + serve = live-updating static site)");
-            eprintln!("  riftpipe signal [--port 9000]       # WebRTC signaling relay for browser peers");
-            eprintln!("  riftpipe pkarr-relay [--port 0] [--bind 127.0.0.1]   # tiny in-memory pkarr relay (tests / self-hosted board discovery)");
-            eprintln!("                                      # env RIFTPIPE_IROH_RELAY=<url>, RIFTPIPE_IROH_PKARR=<url>: every endpoint uses that iroh relay / that pkarr relay instead of n0's relays / n0's DNS");
-            eprintln!("  riftpipe webrtc-echo <connection-id> [--signal ws://…] [--send <msg>]  # cross-stack bridge probe");
-            eprintln!("  riftpipe query <dir> <table> [--where f=v]... [--sort f] [--desc] [--limit n]   # rows (<table>/<id>/row.toml) as JSON lines");
-            eprintln!("  riftpipe invite <add|create|list|revoke|serve|join>   # create, list, revoke, serve, or join expiring invite links (inv1.…)");
-            eprintln!("  riftpipe server [--always-on]       # run the on-demand (or --always-on) board server");
-            eprintln!("\nedit the file in your $EDITOR; changes converge across peers.");
-            eprintln!("a DIR syncs the whole folder: each file gets the algorithm riftpipe.toml assigns");
-            eprintln!("(text-crdt / rsync-file / wal-db / lww-record / image — PNG tile merge). See DESIGN.md §17.");
-            eprintln!("--pipe     speak the editor edit-stream protocol on stdin/stdout (for bridges)");
-            eprintln!("--memory   hold resources in RAM (no disk mirror); see them in the --process file.");
-            eprintln!("           a rule's `backing = \"memory\"|\"file\"` in riftpipe.toml overrides this per glob");
-            eprintln!("--manifest path to riftpipe.toml (default: <dir>/riftpipe.toml)");
-            eprintln!("--process  write size+hash of all in-memory resources to <path> (default: process, with --memory or a backing = \"memory\" rule)");
-            eprintln!("--metrics  write a one-line status to <path> for tmux to display");
-            eprintln!("try ./run-local.sh for a two-peer tmux demo.");
+        Command::Query(args) => query_cmd(args),
+        Command::Server(args) => cmd_server(args).await,
+    }
+}
+
+fn cmd_admin_device(verb: &str, args: AdminDeviceArgs) {
+    let pos: Vec<&str> = args.pos.iter().map(String::as_str).collect();
+    let parsed = match (args.state_dir, pos.as_slice()) {
+        (Some(sd), [id]) if hex_to_32(id).is_some() => Some((sd, *id)),
+        (Some(sd), [_, id]) if hex_to_32(id).is_some() => Some((sd, *id)),
+        (None, [dir, id]) if hex_to_32(id).is_some() => Some((PathBuf::from(dir), *id)),
+        _ => None,
+    };
+    match parsed {
+        Some((path, id)) => match riftpipe::sync::control::append(&path, verb, id) {
+            Ok(()) => println!(
+                "queued `{verb} {id}` for the running restricted peer on {}",
+                path.display()
+            ),
+            Err(e) => eprintln!("[riftpipe] {verb} failed: {e}"),
+        },
+        None => eprintln!(
+            "usage: riftpipe {verb} [<dir>] <device-id> [--state-dir <path>]   # applied by the running `connect … --restricted` admin peer"
+        ),
+    }
+}
+
+fn cmd_auth_view(verb: &str, args: AuthViewArgs) {
+    let path = match (args.state_dir, args.dir) {
+        (Some(sd), _) => sd,
+        (None, Some(dir)) => dir,
+        (None, None) => {
+            eprintln!("usage: riftpipe requests|members <dir> [--state-dir <path>] [--json]");
+            std::process::exit(2);
+        }
+    };
+    let Some(state) = riftpipe::sync::control::read_state(&path) else {
+        eprintln!(
+            "[riftpipe] no auth state in {} — run `riftpipe connect … --restricted` on it first",
+            path.display()
+        );
+        std::process::exit(1);
+    };
+    if let Some(w) = riftpipe::sync::control::stale_warning(&path, &state) {
+        eprintln!("{w}");
+    }
+    if args.json {
+        println!("{}", state.get(verb).cloned().unwrap_or(serde_json::json!([])));
+    } else if verb == "requests" {
+        let lines = riftpipe::sync::control::format_requests(&state);
+        if lines.is_empty() {
+            eprintln!("no pending requests");
+        }
+        if riftpipe::sync::control::inbox_overflowed(&state) {
+            eprintln!(
+                "[riftpipe] warning: the request list overflowed this session — some requests were dropped; \
+                 approve by device id, not safety code"
+            );
+        }
+        for line in lines {
+            println!("{line}");
+        }
+    } else {
+        for line in riftpipe::sync::control::format_members(&state) {
+            println!("{line}");
         }
     }
 }
 
-fn print_pipe_usage() {
-    eprintln!("usage:");
-    eprintln!("  riftpipe pipe share <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>] [--print-ticket]");
-    eprintln!("  riftpipe pipe join <ticket> <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>]");
-}
-
-async fn cmd_pipe(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("share") => {
-            let opts = parse_slice(&args[1..]);
-            match opts.pos.first().cloned() {
-                Some(file) => {
-                    if let Err(e) = share(&file, &opts).await {
-                        eprintln!("[riftpipe] pipe share failed: {e}");
-                        return 1;
-                    }
-                    0
-                }
-                None => {
-                    eprintln!("usage: riftpipe pipe share <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>] [--print-ticket]");
-                    2
-                }
+async fn cmd_pipe(args: PipeArgs) -> i32 {
+    match args.command {
+        PipeCommand::Share {
+            file,
+            common,
+            print_ticket,
+        } => {
+            let opts = Opts::from_pipe(common, print_ticket);
+            if let Err(e) = share(&file, &opts).await {
+                eprintln!("[riftpipe] pipe share failed: {e}");
+                return 1;
             }
-        }
-        Some("join") => {
-            let opts = parse_slice(&args[1..]);
-            match (opts.pos.first().cloned(), opts.pos.get(1).cloned()) {
-                (Some(ticket), Some(file)) => {
-                    if let Err(e) = join(&ticket, &file, &opts).await {
-                        eprintln!("[riftpipe] pipe join failed: {e}");
-                        return 1;
-                    }
-                    0
-                }
-                _ => {
-                    eprintln!("usage: riftpipe pipe join <ticket> <file|dir> [--pipe] [--memory] [--metrics <path>] [--manifest <path>] [--process <path>]");
-                    2
-                }
-            }
-        }
-        Some("-h" | "--help") => {
-            print_pipe_usage();
             0
         }
-        None => {
-            print_pipe_usage();
-            2
-        }
-        Some(other) => {
-            eprintln!("unknown pipe subcommand: {other}");
-            print_pipe_usage();
-            2
+        PipeCommand::Join {
+            ticket,
+            file,
+            common,
+        } => {
+            let opts = Opts::from_pipe(common, false);
+            if let Err(e) = join(&ticket, &file, &opts).await {
+                eprintln!("[riftpipe] pipe join failed: {e}");
+                return 1;
+            }
+            0
         }
     }
 }
 
-
-async fn cmd_server(args: &[String]) {
-    match args.get(2).map(String::as_str) {
-        Some("add") => {
-            let dir = match args.get(3) {
-                Some(d) if !d.starts_with('-') => std::path::PathBuf::from(d),
-                _ => {
-                    eprintln!("usage: riftpipe server add <dir> --url <WAKE_URL> --token <ADMIN_TOKEN>");
-                    std::process::exit(2);
-                }
-            };
-            let Some(url) = flag_value(args, "--url") else {
-                eprintln!("missing required --url <WAKE_URL>");
-                eprintln!("usage: riftpipe server add <dir> --url <WAKE_URL> --token <ADMIN_TOKEN>");
-                std::process::exit(2);
-            };
-            let Some(token) = flag_value(args, "--token") else {
-                eprintln!("missing required --token <ADMIN_TOKEN>");
-                eprintln!("usage: riftpipe server add <dir> --url <WAKE_URL> --token <ADMIN_TOKEN>");
-                std::process::exit(2);
-            };
+async fn cmd_server(args: ServerArgs) {
+    match args.command {
+        Some(ServerCommand::Add { dir, url, token }) => {
             let allow_dev = riftpipe::sync::wake_client::allow_dev_urls_from_env();
             match riftpipe::sync::wake_client::server_add_board(&dir, &url, &token, allow_dev).await {
                 Ok(res) => {
@@ -852,17 +949,8 @@ async fn cmd_server(args: &[String]) {
                     std::process::exit(1);
                 }
             }
-            return;
         }
-        Some("remove") => {
-            let dir = match args.get(3) {
-                Some(d) if !d.starts_with('-') => std::path::PathBuf::from(d),
-                _ => {
-                    eprintln!("usage: riftpipe server remove <dir> [--token <ADMIN_TOKEN>]");
-                    std::process::exit(2);
-                }
-            };
-            let token = flag_value(args, "--token");
+        Some(ServerCommand::Remove { dir, token }) => {
             let allow_dev = riftpipe::sync::wake_client::allow_dev_urls_from_env();
             match riftpipe::sync::wake_client::server_remove_board(&dir, token.as_deref(), allow_dev).await {
                 Ok(url) => {
@@ -873,16 +961,8 @@ async fn cmd_server(args: &[String]) {
                     std::process::exit(1);
                 }
             }
-            return;
         }
-        Some("status") => {
-            let dir = match args.get(3) {
-                Some(d) if !d.starts_with('-') => std::path::PathBuf::from(d),
-                _ => {
-                    eprintln!("usage: riftpipe server status <dir>");
-                    std::process::exit(2);
-                }
-            };
+        Some(ServerCommand::Status { dir }) => {
             let allow_dev = riftpipe::sync::wake_client::allow_dev_urls_from_env();
             match riftpipe::sync::wake_client::server_status_board(&dir, allow_dev).await {
                 Ok(rep) => {
@@ -909,47 +989,13 @@ async fn cmd_server(args: &[String]) {
                     std::process::exit(1);
                 }
             }
-            return;
         }
-        _ => {}
-    }
-
-    let mut always_on = false;
-    for arg in args.iter().skip(2) {
-        match arg.as_str() {
-            "--always-on" => always_on = true,
-            "--help" | "-h" => {
-                println!("usage: riftpipe server [--always-on]");
-                println!("       riftpipe server add <dir> --url <WAKE_URL> --token <ADMIN_TOKEN>");
-                println!("       riftpipe server remove <dir> [--token <ADMIN_TOKEN>]");
-                println!("       riftpipe server status <dir>");
-                println!();
-                println!("Run or manage the on-demand (or --always-on) encrypted board server.");
-                println!();
-                println!("Options:");
-                println!("  --always-on   Keep relay-only sessions open for all enrolled boards");
-                println!("                and flush dirty state after quiet intervals and on shutdown");
-                println!("  -h, --help    Print this help message");
-                println!();
-                println!("Required environment (server daemon):");
-                println!("  ADMIN_TOKEN          Admin bearer token (>= 32 bytes)");
-                println!("  SERVER_STORAGE_KEY   64-hex (32-byte) key for encrypted storage");
-                println!("  DATA_DIR or S3_*     Local directory or S3-compatible object storage");
-                return;
-            }
-            other => {
-                eprintln!("unknown argument for `riftpipe server`: {other}");
-                eprintln!("usage: riftpipe server [--always-on]");
-                eprintln!("       riftpipe server add <dir> --url <WAKE_URL> --token <ADMIN_TOKEN>");
-                eprintln!("       riftpipe server remove <dir> [--token <ADMIN_TOKEN>]");
-                eprintln!("       riftpipe server status <dir>");
-                std::process::exit(2);
+        None => {
+            if let Err(e) = riftpipe::server::run_server(args.always_on).await {
+                eprintln!("[server] {e}");
+                std::process::exit(1);
             }
         }
-    }
-    if let Err(e) = riftpipe::server::run_server(always_on).await {
-        eprintln!("[server] {e}");
-        std::process::exit(1);
     }
 }
 
@@ -1109,25 +1155,6 @@ async fn connect_accept(
     .await
 }
 
-/// Extract `--state-dir <path>` from a slice of CLI arguments, returning the optional state dir
-/// and all remaining arguments in order.
-fn split_state_dir_flag(args: &[String]) -> (Option<std::path::PathBuf>, Vec<&str>) {
-    let mut state_dir = None;
-    let mut rest = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--state-dir" {
-            if let Some(v) = args.get(i + 1) {
-                state_dir = Some(std::path::PathBuf::from(v));
-                i += 2;
-                continue;
-            }
-        }
-        rest.push(args[i].as_str());
-        i += 1;
-    }
-    (state_dir, rest)
-}
 
 
 /// `riftpipe serve`: static-host `dir` (with SPA index.html fallback) plus SSE
@@ -1231,13 +1258,14 @@ mod tests {
     use riftpipe_core::sync::progress::{InFlightFile, PeerProgress, SyncProgressSnapshot, TransferDirection};
     use riftpipe_core::sync::telemetry::ConnKind;
 
-    fn s(items: &[&str]) -> Vec<String> {
-        items.iter().map(|v| (*v).to_string()).collect()
+    #[test]
+    fn verify_cli_invariants() {
+        Cli::command().debug_assert();
     }
 
     #[test]
     fn parse_ergonomics_flags_and_aliases() {
-        let opts = parse(&s(&[
+        let cli = Cli::try_parse_from([
             "riftpipe",
             "connect",
             "t2.abc",
@@ -1250,33 +1278,48 @@ mod tests {
             "*.bak",
             "--no-default-ignore",
             "--once",
-        ]));
-        assert_eq!(opts.pos, vec!["t2.abc", "/tmp/dst"]);
-        assert_eq!(opts.include, vec!["*.env", "dist/**"]);
-        assert_eq!(opts.exclude, vec!["*.bak"]);
-        assert!(opts.no_default_ignore);
-        assert!(opts.once);
+        ])
+        .unwrap();
+        let Some(Command::Connect(a)) = cli.command else {
+            panic!("expected Connect");
+        };
+        assert_eq!(a.pos, vec!["t2.abc", "/tmp/dst"]);
+        assert_eq!(a.common.include, vec!["*.env", "dist/**"]);
+        assert_eq!(a.common.exclude, vec!["*.bak"]);
+        assert!(a.common.no_default_ignore);
+        assert!(a.common.once);
 
-        let alias = parse(&s(&[
+        let alias = Cli::try_parse_from([
             "riftpipe",
             "connect",
             "t2.abc",
             "/tmp/dst",
             "--include-ignored",
-        ]));
-        assert!(alias.no_default_ignore);
-        assert!(!alias.once);
+        ])
+        .unwrap();
+        let Some(Command::Connect(a)) = alias.command else {
+            panic!("expected Connect");
+        };
+        assert!(a.common.no_default_ignore);
+        assert!(!a.common.once);
     }
 
     #[test]
     fn validate_connect_opts_rejects_accept_with_once() {
-        let bad = parse(&s(&["riftpipe", "connect", "--accept", "/tmp/src", "--once"]));
+        let parse_connect = |argv: &[&str]| {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let Some(Command::Connect(a)) = cli.command else {
+                panic!("expected Connect");
+            };
+            Opts::from_mesh(a.common, a.accept)
+        };
+        let bad = parse_connect(&["riftpipe", "connect", "--accept", "/tmp/src", "--once"]);
         assert!(validate_connect_opts(&bad).is_err());
 
-        let ok_join = parse(&s(&["riftpipe", "connect", "t2.abc", "/tmp/dst", "--once"]));
+        let ok_join = parse_connect(&["riftpipe", "connect", "t2.abc", "/tmp/dst", "--once"]);
         assert!(validate_connect_opts(&ok_join).is_ok());
 
-        let ok_accept = parse(&s(&["riftpipe", "connect", "--accept", "/tmp/src"]));
+        let ok_accept = parse_connect(&["riftpipe", "connect", "--accept", "/tmp/src"]);
         assert!(validate_connect_opts(&ok_accept).is_ok());
     }
 
@@ -1311,7 +1354,10 @@ mod tests {
 
     #[test]
     fn parse_slice_preserves_pipe_share_and_join_flags() {
-        let share_opts = parse_slice(&s(&[
+        let share_cli = Cli::try_parse_from([
+            "riftpipe",
+            "pipe",
+            "share",
             "notes.md",
             "--pipe",
             "--print-ticket",
@@ -1322,8 +1368,21 @@ mod tests {
             "/tmp/riftpipe.toml",
             "--process",
             "/tmp/proc",
-        ]));
-        assert_eq!(share_opts.pos, vec!["notes.md"]);
+        ])
+        .unwrap();
+        let Some(Command::Pipe(PipeArgs {
+            command:
+                PipeCommand::Share {
+                    file,
+                    common,
+                    print_ticket,
+                },
+        })) = share_cli.command
+        else {
+            panic!("expected Pipe Share");
+        };
+        let share_opts = Opts::from_pipe(common, print_ticket);
+        assert_eq!(file, "notes.md");
         assert!(share_opts.pipe);
         assert!(share_opts.print_ticket);
         assert!(share_opts.memory);
@@ -1331,21 +1390,44 @@ mod tests {
         assert_eq!(share_opts.manifest.as_deref(), Some("/tmp/riftpipe.toml"));
         assert_eq!(share_opts.process.as_deref(), Some("/tmp/proc"));
 
-        let join_opts = parse_slice(&s(&["TICKET123", "notes.md", "--pipe", "--metrics", "/tmp/b.metrics"]));
-        assert_eq!(join_opts.pos, vec!["TICKET123", "notes.md"]);
+        let join_cli = Cli::try_parse_from([
+            "riftpipe",
+            "pipe",
+            "join",
+            "TICKET123",
+            "notes.md",
+            "--pipe",
+            "--metrics",
+            "/tmp/b.metrics",
+        ])
+        .unwrap();
+        let Some(Command::Pipe(PipeArgs {
+            command: PipeCommand::Join { ticket, file, common },
+        })) = join_cli.command
+        else {
+            panic!("expected Pipe Join");
+        };
+        let join_opts = Opts::from_pipe(common, false);
+        assert_eq!(ticket, "TICKET123");
+        assert_eq!(file, "notes.md");
         assert!(join_opts.pipe);
         assert_eq!(join_opts.metrics.as_deref(), Some("/tmp/b.metrics"));
     }
 
-    #[tokio::test]
-    async fn cmd_pipe_help_and_error_exit_codes() {
-        assert_eq!(cmd_pipe(&s(&["-h"])).await, 0);
-        assert_eq!(cmd_pipe(&s(&["--help"])).await, 0);
-        assert_eq!(cmd_pipe(&s(&[])).await, 2);
-        assert_eq!(cmd_pipe(&s(&["unknown"])).await, 2);
-        assert_eq!(cmd_pipe(&s(&["share"])).await, 2);
-        assert_eq!(cmd_pipe(&s(&["join"])).await, 2);
-        assert_eq!(cmd_pipe(&s(&["join", "only-ticket"])).await, 2);
+    #[test]
+    fn cmd_pipe_help_and_error_exit_codes() {
+        let exit_code = |args: &[&str]| {
+            let mut argv = vec!["riftpipe", "pipe"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).unwrap_err().exit_code()
+        };
+        assert_eq!(exit_code(&["-h"]), 0);
+        assert_eq!(exit_code(&["--help"]), 0);
+        assert_eq!(exit_code(&[]), 2);
+        assert_eq!(exit_code(&["unknown"]), 2);
+        assert_eq!(exit_code(&["share"]), 2);
+        assert_eq!(exit_code(&["join"]), 2);
+        assert_eq!(exit_code(&["join", "only-ticket"]), 2);
     }
 }
 

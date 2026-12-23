@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0] - 2026-12-23
+
+- Upgraded `riftpipe` and `riftpipe-core` dependencies to `v0.2.0` with `default-features = false` and explicit minimal feature selection.
+- Modernized CLI argument parsing across all subcommands (`src/main.rs`, `src/share.rs`, `src/invite.rs`) to `clap` v4 derive while preserving backwards compatibility for all flags, aliases, positional arguments, and exit codes.
+- Added `--version` / `-V` support and structured `--help` output across all commands and subcommands.
+
 ## [0.1.26] - 2026-12-22
 
 - Initial standalone `riftpipe-cli` release split out of [`earv1/riftpipe`](https://github.com/earv1/riftpipe) (consuming `riftpipe` and `riftpipe-core` `v0.1.26`).

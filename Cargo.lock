@@ -150,7 +150,7 @@ dependencies = [
  "nom",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "time",
 ]
 
@@ -607,7 +607,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -1775,7 +1775,7 @@ dependencies = [
  "hyper-util",
  "log",
  "rand 0.10.5",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tokio",
  "url",
  "xml-rs",
@@ -2093,7 +2093,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "windows-link 0.100.0",
 ]
 
@@ -2331,7 +2331,7 @@ dependencies = [
  "serde_bencode",
  "serde_bytes",
  "sha1_smol",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tracing",
 ]
 
@@ -2632,7 +2632,7 @@ dependencies = [
  "log",
  "netlink-packet-core",
  "netlink-sys",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -2723,7 +2723,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2752,7 +2752,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-platform-verifier",
  "slab",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3335,7 +3335,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tokio",
  "tracing",
  "web-time",
@@ -3358,7 +3358,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3590,8 +3590,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe"
-version = "0.1.26"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.26#99727b188e8874945b0e2427d1a94b9069f28c55"
+version = "0.2.0"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.2.0#b6b649b78f194755e01f29538225c62966c4fc3f"
 dependencies = [
  "async-trait",
  "axum",
@@ -3626,8 +3626,9 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-cli"
-version = "0.1.26"
+version = "0.2.0"
 dependencies = [
+ "clap",
  "data-encoding",
  "iroh",
  "iroh-relay",
@@ -3644,8 +3645,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-core"
-version = "0.1.26"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.26#99727b188e8874945b0e2427d1a94b9069f28c55"
+version = "0.2.0"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.2.0#b6b649b78f194755e01f29538225c62966c4fc3f"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -3768,7 +3769,7 @@ dependencies = [
  "ring",
  "sha1",
  "subtle",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "zeroize",
 ]
 
@@ -3862,7 +3863,7 @@ dependencies = [
  "rand 0.10.5",
  "rtc-rtp",
  "rtc-shared",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -3901,7 +3902,7 @@ dependencies = [
  "rtc-shared",
  "rustc-hash",
  "slab",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -3927,7 +3928,7 @@ dependencies = [
  "rand 0.10.5",
  "serde",
  "substring",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "url",
  "winapi",
 ]
@@ -4040,7 +4041,7 @@ checksum = "8bb47c2a50fdfdaf95b0ac8b12620fc327da1fd4adbb30d0c56d866b005873ff"
 dependencies = [
  "rustls-cert-read",
  "rustls-pki-types",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "tokio",
 ]
 
@@ -4063,7 +4064,7 @@ dependencies = [
  "reloadable-state",
  "rustls",
  "rustls-cert-read",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -4702,11 +4703,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "7b7327c14fbbaded77b23f1429185cf047428534ba6ca9f748e5cc2dcafc32ba"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.22",
 ]
 
 [[package]]
@@ -4722,9 +4723,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "b986a5e7f7af45e778b1dfb9aa98546d812c3bb6b7250d58fefc5014e90b8e7b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4856,7 +4857,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "time",
  "tokio",
  "tokio-rustls",
@@ -5121,7 +5122,7 @@ dependencies = [
  "log",
  "rand 0.10.5",
  "sha1",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
 ]
 
 [[package]]
@@ -5216,9 +5217,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
@@ -5760,7 +5761,7 @@ dependencies = [
  "futures",
  "log",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "windows",
  "windows-core",
 ]
@@ -5796,7 +5797,7 @@ dependencies = [
  "pharos",
  "rustc_version",
  "send_wrapper",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -5826,7 +5827,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.21",
+ "thiserror 2.0.22",
  "time",
 ]
 

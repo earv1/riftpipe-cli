@@ -9,6 +9,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use riftpipe::net::rendezvous::{DiscoveryConfig, DiscoveryMode};
 use riftpipe::net::transport::IrohNet;
 use riftpipe::security::user_config;
@@ -39,71 +40,6 @@ const SERVICE_INHERITED_ENV: &[&str] = &[
     "RIFTPIPE_ALLOW_DEV_SERVER_URLS",
 ];
 
-// ── Usage helpers ────────────────────────────────────────────────────────────
-
-fn print_share_usage() {
-    eprintln!("usage:");
-    eprintln!("  riftpipe share <file|dir> [flags]");
-    eprintln!();
-    eprintln!("flags:");
-    eprintln!("  --mode <rw|ro|drop>     share mode (default: rw)");
-    eprintln!("  --ttl <dur>             invite lifetime, e.g. 30m, 72h, 7d (default: 72h)");
-    eprintln!("  --uses <n>              max invite uses; 0 = unlimited (default: 1)");
-    eprintln!("  --auto-approve          approve joining peers automatically without safety-code confirmation");
-    eprintln!("  --format <text|md|json> output format on stdout (default: text)");
-    eprintln!("  --state-dir <dir>       override machine-local state directory");
-    eprintln!("  --name <label>          human-friendly share label");
-    eprintln!("  --service               install and start a background OS service (launchd / systemd --user)");
-    eprintln!("  --resume                resume existing share state without minting a fresh invite");
-    eprintln!("  --server <url>          server base URL for async offline sync / pickup");
-    eprintln!("  --server-token <token>  server deposit/admin token (prefer RIFTPIPE_SERVER_TOKEN or config.toml)");
-    eprintln!("  --no-server             ignore RIFTPIPE_SERVER and config.toml default server");
-    eprintln!("  --offline               upload E2EE pickup to --server and exit immediately");
-    eprintln!("  --include <glob>        include paths matching glob (repeatable)");
-    eprintln!("  --exclude <glob>        exclude paths matching glob (repeatable)");
-    eprintln!("  --no-default-ignore     disable built-in ignore list (alias: --include-ignored)");
-    eprintln!("  --relay <url>           custom iroh relay URL");
-    eprintln!("  --pkarr-relay <url>     custom pkarr relay URL or `none` (repeatable)");
-    eprintln!("  --direct-dht            also use direct BitTorrent DHT for discovery");
-    eprintln!("  --relay-only            restrict transport to relay connections only");
-}
-
-fn print_join_usage() {
-    eprintln!("usage:");
-    eprintln!("  riftpipe join <inv1...> [dest] [flags]");
-    eprintln!("  riftpipe join --resume --state-dir <dir> [dest] [flags]");
-    eprintln!();
-    eprintln!("flags:");
-    eprintln!("  --once                  sync until converged, then exit 0");
-    eprintln!("  --timeout <dur>         convergence timeout for --once (default: 120s)");
-    eprintln!("  --file                  treat [dest] as a single-file target");
-    eprintln!("  --name <label>          display name sent to host and stored as share label");
-    eprintln!("  --state-dir <dir>       override machine-local state directory");
-    eprintln!("  --service               redeem invite interactively, then install & start a background OS service");
-    eprintln!("  --resume                resume from persisted sealed ticket in <state-dir>/share.toml");
-    eprintln!("  --server <url>          override/fallback pickup server URL for bare inv1. links");
-    eprintln!("  --include <glob>        include paths matching glob (repeatable)");
-    eprintln!("  --exclude <glob>        exclude paths matching glob (repeatable)");
-    eprintln!("  --no-default-ignore     disable built-in ignore list (alias: --include-ignored)");
-    eprintln!("  --relay <url>           custom iroh relay URL");
-    eprintln!("  --pkarr-relay <url>     custom pkarr relay URL or `none` (repeatable)");
-    eprintln!("  --direct-dht            also use direct BitTorrent DHT for discovery");
-    eprintln!("  --relay-only            restrict transport to relay connections only");
-}
-
-fn print_shares_usage() {
-    eprintln!("usage:");
-    eprintln!("  riftpipe shares list [--json]");
-    eprintln!("  riftpipe shares status [id] [--state-dir <dir>] [--json]");
-    eprintln!("  riftpipe shares stop [id] [--state-dir <dir>] [--timeout <dur>] [--keep-service]");
-}
-
-fn print_peers_usage() {
-    eprintln!("usage:");
-    eprintln!("  riftpipe peers list [id] [--state-dir <dir>] [--json]");
-    eprintln!("  riftpipe peers revoke <device-id-or-prefix> [id] [--state-dir <dir>] [--timeout <dur>]");
-}
-
 // ── Shared network / signal / service helpers ────────────────────────────────
 
 fn parse_http_url(flag: &str, raw: &str) -> Result<Url, String> {
@@ -114,20 +50,37 @@ fn parse_http_url(flag: &str, raw: &str) -> Result<Url, String> {
     Ok(u)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct NetFlags {
-    relay: Option<String>,
-    pkarr_relays: Vec<String>,
-    direct_dht: bool,
-    relay_only: bool,
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetFlags {
+    /// Custom iroh relay URL
+    #[arg(long, value_name = "URL")]
+    pub relay: Option<String>,
+    /// Custom pkarr relay URL or `none` (repeatable)
+    #[arg(long = "pkarr-relay", value_name = "URL|none")]
+    pub pkarr_relays: Vec<String>,
+    /// Also use direct BitTorrent DHT for discovery
+    #[arg(long = "direct-dht")]
+    pub direct_dht: bool,
+    /// Restrict transport to relay connections only
+    #[arg(long = "relay-only")]
+    pub relay_only: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct FilterFlags {
-    includes: Vec<String>,
-    excludes: Vec<String>,
-    no_default_ignore: bool,
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterFlags {
+    /// Include paths matching glob (repeatable)
+    #[arg(long = "include", value_name = "GLOB")]
+    pub includes: Vec<String>,
+    /// Exclude paths matching glob (repeatable)
+    #[arg(long = "exclude", value_name = "GLOB")]
+    pub excludes: Vec<String>,
+    /// Disable built-in ignore list (alias: --include-ignored)
+    #[arg(long = "no-default-ignore", alias = "include-ignored")]
+    pub no_default_ignore: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxUses(pub Option<u32>);
 
 fn build_net_config(
     flags: &NetFlags,
@@ -252,17 +205,23 @@ async fn shutdown_signal() {
     }
 }
 
-fn parse_uses(raw: &str) -> Result<Option<u32>, String> {
+fn parse_uses(raw: &str) -> Result<MaxUses, String> {
     if raw.eq_ignore_ascii_case("unlimited") {
-        return Ok(None);
+        return Ok(MaxUses(None));
     }
     match raw.parse::<u32>() {
-        Ok(0) => Ok(None),
-        Ok(n) => Ok(Some(n)),
+        Ok(0) => Ok(MaxUses(None)),
+        Ok(n) => Ok(MaxUses(Some(n))),
         Err(_) => Err(format!(
             "invalid --uses {raw:?} (expected non-negative integer; 0 = unlimited)"
         )),
     }
+}
+
+fn parse_share_mode(raw: &str) -> Result<ShareMode, String> {
+    let mode = ShareMode::parse(raw).map_err(|e| e.to_string())?;
+    mode.ensure_supported().map_err(|e| e.to_string())?;
+    Ok(mode)
 }
 
 fn default_peer_name() -> Option<String> {
@@ -275,10 +234,80 @@ fn default_peer_name() -> Option<String> {
 
 // ── `riftpipe share` ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ShareAction {
-    Help,
-    Run(Box<ShareArgs>),
+#[derive(Args, Clone)]
+pub struct ShareCliArgs {
+    /// File or directory to share
+    #[arg(value_name = "FILE|DIR")]
+    pub target: Option<PathBuf>,
+    /// Share mode (rw|ro|drop)
+    #[arg(long, default_value = "rw", value_parser = parse_share_mode, value_name = "MODE")]
+    pub mode: ShareMode,
+    /// Invite lifetime, e.g. 30m, 72h, 7d (default: 72h)
+    #[arg(long = "ttl", value_name = "DUR", value_parser = share_session::parse_duration_ms)]
+    pub ttl_ms: Option<u64>,
+    /// Max invite uses; 0 = unlimited (default: 1)
+    #[arg(long = "uses", value_name = "N", value_parser = parse_uses)]
+    pub max_uses: Option<MaxUses>,
+    /// Approve joining peers automatically without safety-code confirmation
+    #[arg(long)]
+    pub auto_approve: bool,
+    /// Output format on stdout (text|md|json)
+    #[arg(long, default_value = "text", value_parser = OutputFormat::parse, value_name = "FORMAT")]
+    pub format: OutputFormat,
+    /// Override machine-local state directory
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+    /// Human-friendly share label
+    #[arg(long, value_name = "LABEL")]
+    pub name: Option<String>,
+    /// Install and start a background OS service (launchd / systemd --user)
+    #[arg(long)]
+    pub service: bool,
+    /// Resume existing share state without minting a fresh invite
+    #[arg(long)]
+    pub resume: bool,
+    /// Server base URL for async offline sync / pickup
+    #[arg(long, value_name = "URL")]
+    pub server: Option<String>,
+    /// Server deposit/admin token (prefer RIFTPIPE_SERVER_TOKEN or config.toml)
+    #[arg(long, value_name = "TOKEN")]
+    pub server_token: Option<String>,
+    /// Ignore RIFTPIPE_SERVER and config.toml default server
+    #[arg(long)]
+    pub no_server: bool,
+    /// Upload E2EE pickup to --server and exit immediately
+    #[arg(long)]
+    pub offline: bool,
+    #[command(flatten)]
+    pub filter: FilterFlags,
+    #[command(flatten)]
+    pub net: NetFlags,
+}
+
+impl fmt::Debug for ShareCliArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShareCliArgs")
+            .field("target", &self.target)
+            .field("mode", &self.mode)
+            .field("ttl_ms", &self.ttl_ms)
+            .field("max_uses", &self.max_uses)
+            .field("auto_approve", &self.auto_approve)
+            .field("format", &self.format)
+            .field("state_dir", &self.state_dir)
+            .field("name", &self.name)
+            .field("service", &self.service)
+            .field("resume", &self.resume)
+            .field("server", &self.server)
+            .field(
+                "server_token",
+                &self.server_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("no_server", &self.no_server)
+            .field("offline", &self.offline)
+            .field("filter", &self.filter)
+            .field("net", &self.net)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -327,166 +356,43 @@ impl fmt::Debug for ShareArgs {
     }
 }
 
-fn parse_share_args(args: &[String]) -> Result<ShareAction, String> {
-    let mut target: Option<PathBuf> = None;
-    let mut mode = ShareMode::Rw;
-    let mut ttl_ms = DEFAULT_INVITE_TTL_MS;
-    let mut max_uses = DEFAULT_INVITE_MAX_USES;
-    let mut auto_approve = false;
-    let mut format = OutputFormat::Text;
-    let mut state_dir: Option<PathBuf> = None;
-    let mut name: Option<String> = None;
-    let mut service = false;
-    let mut resume = false;
-    let mut server: Option<String> = None;
-    let mut server_token: Option<String> = None;
-    let mut no_server = false;
-    let mut offline = false;
-    let mut filter = FilterFlags::default();
-    let mut net = NetFlags::default();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => return Ok(ShareAction::Help),
-            "--mode" => {
-                let v = args.get(i + 1).ok_or("--mode requires a value (rw|ro|drop)")?;
-                mode = ShareMode::parse(v).map_err(|e| e.to_string())?;
-                mode.ensure_supported().map_err(|e| e.to_string())?;
-                i += 2;
-            }
-            "--ttl" => {
-                let v = args.get(i + 1).ok_or("--ttl requires a duration (e.g. 72h)")?;
-                ttl_ms = share_session::parse_duration_ms(v)?;
-                i += 2;
-            }
-            "--uses" => {
-                let v = args.get(i + 1).ok_or("--uses requires an integer (0 = unlimited)")?;
-                max_uses = parse_uses(v)?;
-                i += 2;
-            }
-            "--auto-approve" => {
-                auto_approve = true;
-                i += 1;
-            }
-            "--format" => {
-                let v = args.get(i + 1).ok_or("--format requires a value (text|md|json)")?;
-                format = OutputFormat::parse(v)?;
-                i += 2;
-            }
-            "--state-dir" => {
-                let v = args.get(i + 1).ok_or("--state-dir requires a path")?;
-                state_dir = Some(PathBuf::from(v));
-                i += 2;
-            }
-            "--name" => {
-                let v = args.get(i + 1).ok_or("--name requires a value")?;
-                name = Some(v.clone());
-                i += 2;
-            }
-            "--service" => {
-                service = true;
-                i += 1;
-            }
-            "--resume" => {
-                resume = true;
-                i += 1;
-            }
-            "--server" => {
-                let v = args.get(i + 1).ok_or("--server requires a URL")?;
-                server = Some(v.clone());
-                i += 2;
-            }
-            "--server-token" => {
-                let v = args.get(i + 1).ok_or("--server-token requires a value")?;
-                server_token = Some(v.clone());
-                i += 2;
-            }
-            "--no-server" => {
-                no_server = true;
-                i += 1;
-            }
-            "--offline" => {
-                offline = true;
-                i += 1;
-            }
-            "--include" => {
-                let v = args.get(i + 1).ok_or("--include requires a glob pattern")?;
-                filter.includes.push(v.clone());
-                i += 2;
-            }
-            "--exclude" => {
-                let v = args.get(i + 1).ok_or("--exclude requires a glob pattern")?;
-                filter.excludes.push(v.clone());
-                i += 2;
-            }
-            "--no-default-ignore" | "--include-ignored" => {
-                filter.no_default_ignore = true;
-                i += 1;
-            }
-            "--relay" => {
-                let v = args.get(i + 1).ok_or("--relay requires a URL")?;
-                net.relay = Some(v.clone());
-                i += 2;
-            }
-            "--pkarr-relay" => {
-                let v = args.get(i + 1).ok_or("--pkarr-relay requires a URL or `none`")?;
-                net.pkarr_relays.push(v.clone());
-                i += 2;
-            }
-            "--direct-dht" => {
-                net.direct_dht = true;
-                i += 1;
-            }
-            "--relay-only" => {
-                net.relay_only = true;
-                i += 1;
-            }
-            s if s.starts_with('-') => return Err(format!("unknown flag {s:?}")),
-            s if target.is_none() => {
-                target = Some(PathBuf::from(s));
-                i += 1;
-            }
-            s => return Err(format!("unexpected argument {s:?}")),
-        }
-    }
-
-    if target.is_none() && !(resume && state_dir.is_some()) {
+fn validate_share_args(cli: ShareCliArgs) -> Result<ShareArgs, String> {
+    if cli.target.is_none() && !(cli.resume && cli.state_dir.is_some()) {
         return Err("<file|dir> is required".to_string());
     }
-    if no_server && server.is_some() {
+    if cli.no_server && cli.server.is_some() {
         return Err("cannot combine --server with --no-server".to_string());
     }
-    if offline {
-        if mode == ShareMode::Drop {
+    if cli.offline {
+        if cli.mode == ShareMode::Drop {
             return Err("--offline is not supported with --mode drop".to_string());
         }
-        if service {
+        if cli.service {
             return Err("--offline cannot be combined with --service".to_string());
         }
-        if resume {
+        if cli.resume {
             return Err("--offline cannot be combined with --resume".to_string());
         }
     }
 
-    Ok(ShareAction::Run(Box::new(ShareArgs {
-        target,
-        mode,
-        ttl_ms,
-        max_uses,
-        auto_approve,
-        format,
-        state_dir,
-        name,
-        service,
-        resume,
-        server,
-        server_token,
-        no_server,
-        offline,
-        filter,
-        net,
-    })))
+    Ok(ShareArgs {
+        target: cli.target,
+        mode: cli.mode,
+        ttl_ms: cli.ttl_ms.unwrap_or(DEFAULT_INVITE_TTL_MS),
+        max_uses: cli.max_uses.map(|m| m.0).unwrap_or(DEFAULT_INVITE_MAX_USES),
+        auto_approve: cli.auto_approve,
+        format: cli.format,
+        state_dir: cli.state_dir,
+        name: cli.name,
+        service: cli.service,
+        resume: cli.resume,
+        server: cli.server,
+        server_token: cli.server_token,
+        no_server: cli.no_server,
+        offline: cli.offline,
+        filter: cli.filter,
+        net: cli.net,
+    })
 }
 
 fn match_pending_request(
@@ -520,16 +426,11 @@ fn match_pending_request(
     }
 }
 
-pub async fn cmd_share(args: &[String]) -> i32 {
-    let parsed = match parse_share_args(args) {
-        Ok(ShareAction::Help) => {
-            print_share_usage();
-            return 0;
-        }
-        Ok(ShareAction::Run(a)) => a,
+pub async fn cmd_share(cli: ShareCliArgs) -> i32 {
+    let parsed = match validate_share_args(cli) {
+        Ok(a) => a,
         Err(e) => {
             eprintln!("[riftpipe] share: {e}");
-            print_share_usage();
             return 2;
         }
     };
@@ -927,10 +828,39 @@ pub async fn cmd_share(args: &[String]) -> i32 {
 
 // ── `riftpipe join` ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum JoinAction {
-    Help,
-    Run(Box<JoinArgs>),
+#[derive(Args, Debug, Clone)]
+pub struct JoinCliArgs {
+    /// `<inv1...> [dest]` (or `[dest]` with `--resume`)
+    #[arg(value_name = "ARG")]
+    pub pos: Vec<String>,
+    /// Sync until converged, then exit 0
+    #[arg(long)]
+    pub once: bool,
+    /// Convergence timeout for --once (default: 120s)
+    #[arg(long = "timeout", value_name = "DUR", value_parser = share_session::parse_duration_ms)]
+    pub timeout_ms: Option<u64>,
+    /// Treat [dest] as a single-file target
+    #[arg(long = "file")]
+    pub explicit_file: bool,
+    /// Display name sent to host and stored as share label
+    #[arg(long, value_name = "LABEL")]
+    pub name: Option<String>,
+    /// Override machine-local state directory
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+    /// Redeem invite interactively, then install & start a background OS service
+    #[arg(long)]
+    pub service: bool,
+    /// Resume from persisted sealed ticket in <state-dir>/share.toml
+    #[arg(long)]
+    pub resume: bool,
+    /// Override/fallback pickup server URL for bare inv1. links
+    #[arg(long, value_name = "URL")]
+    pub server: Option<String>,
+    #[command(flatten)]
+    pub filter: FilterFlags,
+    #[command(flatten)]
+    pub net: NetFlags,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -949,105 +879,13 @@ struct JoinArgs {
     net: NetFlags,
 }
 
-fn parse_join_args(args: &[String]) -> Result<JoinAction, String> {
-    let mut pos: Vec<String> = Vec::new();
-    let mut once = false;
-    let mut timeout_ms = DEFAULT_ONCE_TIMEOUT_MS;
-    let mut explicit_file = false;
-    let mut name: Option<String> = None;
-    let mut state_dir: Option<PathBuf> = None;
-    let mut service = false;
-    let mut resume = false;
-    let mut server: Option<String> = None;
-    let mut filter = FilterFlags::default();
-    let mut net = NetFlags::default();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => return Ok(JoinAction::Help),
-            "--once" => {
-                once = true;
-                i += 1;
-            }
-            "--timeout" => {
-                let v = args.get(i + 1).ok_or("--timeout requires a duration (e.g. 120s)")?;
-                timeout_ms = share_session::parse_duration_ms(v)?;
-                i += 2;
-            }
-            "--file" => {
-                explicit_file = true;
-                i += 1;
-            }
-            "--name" => {
-                let v = args.get(i + 1).ok_or("--name requires a value")?;
-                name = Some(v.clone());
-                i += 2;
-            }
-            "--state-dir" => {
-                let v = args.get(i + 1).ok_or("--state-dir requires a path")?;
-                state_dir = Some(PathBuf::from(v));
-                i += 2;
-            }
-            "--service" => {
-                service = true;
-                i += 1;
-            }
-            "--resume" => {
-                resume = true;
-                i += 1;
-            }
-            "--server" => {
-                let v = args.get(i + 1).ok_or("--server requires a URL")?;
-                server = Some(v.clone());
-                i += 2;
-            }
-            "--include" => {
-                let v = args.get(i + 1).ok_or("--include requires a glob pattern")?;
-                filter.includes.push(v.clone());
-                i += 2;
-            }
-            "--exclude" => {
-                let v = args.get(i + 1).ok_or("--exclude requires a glob pattern")?;
-                filter.excludes.push(v.clone());
-                i += 2;
-            }
-            "--no-default-ignore" | "--include-ignored" => {
-                filter.no_default_ignore = true;
-                i += 1;
-            }
-            "--relay" => {
-                let v = args.get(i + 1).ok_or("--relay requires a URL")?;
-                net.relay = Some(v.clone());
-                i += 2;
-            }
-            "--pkarr-relay" => {
-                let v = args.get(i + 1).ok_or("--pkarr-relay requires a URL or `none`")?;
-                net.pkarr_relays.push(v.clone());
-                i += 2;
-            }
-            "--direct-dht" => {
-                net.direct_dht = true;
-                i += 1;
-            }
-            "--relay-only" => {
-                net.relay_only = true;
-                i += 1;
-            }
-            s if s.starts_with('-') => return Err(format!("unknown flag {s:?}")),
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
-    }
-
-    if once && service {
+fn validate_join_args(cli: JoinCliArgs) -> Result<JoinArgs, String> {
+    if cli.once && cli.service {
         return Err("--once and --service cannot be combined".to_string());
     }
 
-    let (invite_link, dest) = if resume {
-        match pos.as_slice() {
+    let (invite_link, dest) = if cli.resume {
+        match cli.pos.as_slice() {
             [] => (None, None),
             [d] => {
                 if d.starts_with("inv1.") {
@@ -1058,47 +896,51 @@ fn parse_join_args(args: &[String]) -> Result<JoinAction, String> {
             _ => return Err("unexpected extra positional argument with --resume".to_string()),
         }
     } else {
-        match pos.as_slice() {
-            [] => return Err("<inv1...> invite link is required (or pass --resume --state-dir <dir>)".to_string()),
+        match cli.pos.as_slice() {
+            [] => {
+                return Err(
+                    "<inv1...> invite link is required (or pass --resume --state-dir <dir>)"
+                        .to_string(),
+                )
+            }
             [link] => (Some(link.clone()), None),
             [link, d] => (Some(link.clone()), Some(PathBuf::from(d))),
-            _ => return Err("too many positional arguments (expected <inv1...> [dest])".to_string()),
+            _ => {
+                return Err(
+                    "too many positional arguments (expected <inv1...> [dest])".to_string()
+                )
+            }
         }
     };
 
-    if resume && state_dir.is_none() && dest.is_none() {
+    if cli.resume && cli.state_dir.is_none() && dest.is_none() {
         return Err("--resume requires --state-dir <dir> or [dest]".to_string());
     }
-    if explicit_file && dest.is_none() && !resume {
+    if cli.explicit_file && dest.is_none() && !cli.resume {
         return Err("--file requires an explicit [dest] file path".to_string());
     }
 
-    Ok(JoinAction::Run(Box::new(JoinArgs {
+    Ok(JoinArgs {
         invite_link,
         dest,
-        once,
-        timeout_ms,
-        explicit_file,
-        name,
-        state_dir,
-        service,
-        resume,
-        server,
-        filter,
-        net,
-    })))
+        once: cli.once,
+        timeout_ms: cli.timeout_ms.unwrap_or(DEFAULT_ONCE_TIMEOUT_MS),
+        explicit_file: cli.explicit_file,
+        name: cli.name,
+        state_dir: cli.state_dir,
+        service: cli.service,
+        resume: cli.resume,
+        server: cli.server,
+        filter: cli.filter,
+        net: cli.net,
+    })
 }
 
-pub async fn cmd_join(args: &[String]) -> i32 {
-    let parsed = match parse_join_args(args) {
-        Ok(JoinAction::Help) => {
-            print_join_usage();
-            return 0;
-        }
-        Ok(JoinAction::Run(a)) => a,
+pub async fn cmd_join(cli: JoinCliArgs) -> i32 {
+    let parsed = match validate_join_args(cli) {
+        Ok(a) => a,
         Err(e) => {
             eprintln!("[riftpipe] join: {e}");
-            print_join_usage();
             return 2;
         }
     };
@@ -1428,125 +1270,66 @@ pub async fn cmd_join(args: &[String]) -> i32 {
 
 // ── `riftpipe shares` ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SharesAction {
-    Help,
-    List { json: bool },
-    Status {
-        id: Option<String>,
-        state_dir: Option<PathBuf>,
+#[derive(Args, Debug, Clone)]
+pub struct SharesArgs {
+    #[command(subcommand)]
+    pub command: Option<SharesCommand>,
+}
+
+#[derive(Parser)]
+#[command(name = "riftpipe shares", about = "Inspect or stop registered shares on this device")]
+struct SharesHelpCli {
+    #[command(subcommand)]
+    _command: Option<SharesCommand>,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum SharesCommand {
+    /// List registered shares on this device
+    List {
+        /// Output JSON
+        #[arg(long)]
         json: bool,
     },
-    Stop {
+    /// Show status for a registered share
+    Status {
+        /// Registered share id or label
+        #[arg(value_name = "ID")]
         id: Option<String>,
+        /// Override machine-local state directory
+        #[arg(long, value_name = "DIR")]
         state_dir: Option<PathBuf>,
-        timeout_ms: u64,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running share (and remove its background service unless --keep-service)
+    Stop {
+        /// Registered share id or label
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+        /// Override machine-local state directory
+        #[arg(long, value_name = "DIR")]
+        state_dir: Option<PathBuf>,
+        /// Shutdown timeout (default: 15s)
+        #[arg(long = "timeout", value_name = "DUR", value_parser = share_session::parse_duration_ms)]
+        timeout_ms: Option<u64>,
+        /// Keep background OS service installed after stopping
+        #[arg(long)]
         keep_service: bool,
     },
 }
 
-fn parse_shares_args(args: &[String]) -> Result<SharesAction, String> {
-    match args.first().map(String::as_str) {
-        Some("-h" | "--help" | "help") | None => Ok(SharesAction::Help),
-        Some("list") => {
-            let mut json = false;
-            for a in &args[1..] {
-                match a.as_str() {
-                    "--json" => json = true,
-                    "-h" | "--help" => return Ok(SharesAction::Help),
-                    s if s.starts_with('-') => return Err(format!("shares list: unknown flag {s:?}")),
-                    s => return Err(format!("shares list: unexpected argument {s:?}")),
-                }
-            }
-            Ok(SharesAction::List { json })
-        }
-        Some("status") => {
-            let mut id: Option<String> = None;
-            let mut state_dir: Option<PathBuf> = None;
-            let mut json = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--state-dir" => {
-                        let v = args.get(i + 1).ok_or("shares status: --state-dir requires a path")?;
-                        state_dir = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--json" => {
-                        json = true;
-                        i += 1;
-                    }
-                    "-h" | "--help" => return Ok(SharesAction::Help),
-                    s if s.starts_with('-') => return Err(format!("shares status: unknown flag {s:?}")),
-                    s if id.is_none() => {
-                        id = Some(s.to_string());
-                        i += 1;
-                    }
-                    s => return Err(format!("shares status: unexpected argument {s:?}")),
-                }
-            }
-            Ok(SharesAction::Status { id, state_dir, json })
-        }
-        Some("stop") => {
-            let mut id: Option<String> = None;
-            let mut state_dir: Option<PathBuf> = None;
-            let mut timeout_ms = DEFAULT_CONTROL_TIMEOUT_MS;
-            let mut keep_service = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--state-dir" => {
-                        let v = args.get(i + 1).ok_or("shares stop: --state-dir requires a path")?;
-                        state_dir = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--timeout" => {
-                        let v = args.get(i + 1).ok_or("shares stop: --timeout requires a duration")?;
-                        timeout_ms = share_session::parse_duration_ms(v)?;
-                        i += 2;
-                    }
-                    "--keep-service" => {
-                        keep_service = true;
-                        i += 1;
-                    }
-                    "-h" | "--help" => return Ok(SharesAction::Help),
-                    s if s.starts_with('-') => return Err(format!("shares stop: unknown flag {s:?}")),
-                    s if id.is_none() => {
-                        id = Some(s.to_string());
-                        i += 1;
-                    }
-                    s => return Err(format!("shares stop: unexpected argument {s:?}")),
-                }
-            }
-            Ok(SharesAction::Stop {
-                id,
-                state_dir,
-                timeout_ms,
-                keep_service,
-            })
-        }
-        Some(other) => Err(format!("unknown shares subcommand {other:?}")),
-    }
-}
-
-pub async fn cmd_shares(args: &[String]) -> i32 {
-    let action = match parse_shares_args(args) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("[riftpipe] {e}");
-            print_shares_usage();
-            return 2;
-        }
-    };
-
+pub async fn cmd_shares(args: SharesArgs) -> i32 {
     let cwd = std::env::current_dir().ok();
 
-    match action {
-        SharesAction::Help => {
-            print_shares_usage();
+    match args.command {
+        None => {
+            let _ = SharesHelpCli::command().print_help();
+            println!();
             0
         }
-        SharesAction::List { json } => match share_control::list_shares() {
+        Some(SharesCommand::List { json }) => match share_control::list_shares() {
             Ok(views) => {
                 println!("{}", share_format::format_shares_table(&views, json));
                 0
@@ -1556,11 +1339,11 @@ pub async fn cmd_shares(args: &[String]) -> i32 {
                 1
             }
         },
-        SharesAction::Status {
+        Some(SharesCommand::Status {
             id,
             state_dir,
             json,
-        } => match share_control::share_status(id.as_deref(), state_dir.as_deref(), cwd.as_deref())
+        }) => match share_control::share_status(id.as_deref(), state_dir.as_deref(), cwd.as_deref())
         {
             Ok(view) => {
                 println!("{}", share_format::format_share_status(&view, json));
@@ -1571,12 +1354,13 @@ pub async fn cmd_shares(args: &[String]) -> i32 {
                 1
             }
         },
-        SharesAction::Stop {
+        Some(SharesCommand::Stop {
             id,
             state_dir,
             timeout_ms,
             keep_service,
-        } => {
+        }) => {
+            let timeout_ms = timeout_ms.unwrap_or(DEFAULT_CONTROL_TIMEOUT_MS);
             if let Ok((entry, Some(mut meta))) = share_registry::resolve_share(
                 id.as_deref(),
                 state_dir.as_deref(),
@@ -1668,120 +1452,64 @@ pub async fn cmd_shares(args: &[String]) -> i32 {
 
 // ── `riftpipe peers` ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PeersAction {
-    Help,
+#[derive(Args, Debug, Clone)]
+pub struct PeersArgs {
+    #[command(subcommand)]
+    pub command: Option<PeersCommand>,
+}
+
+#[derive(Parser)]
+#[command(name = "riftpipe peers", about = "Inspect or revoke authorized peers on a share")]
+struct PeersHelpCli {
+    #[command(subcommand)]
+    _command: Option<PeersCommand>,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum PeersCommand {
+    /// List authorized peers on a share
     List {
+        /// Registered share id or label
+        #[arg(value_name = "ID")]
         id: Option<String>,
+        /// Override machine-local state directory
+        #[arg(long, value_name = "DIR")]
         state_dir: Option<PathBuf>,
+        /// Output JSON
+        #[arg(long)]
         json: bool,
     },
+    /// Revoke an authorized peer on a share
     Revoke {
+        /// Device id or hex prefix to revoke
+        #[arg(value_name = "DEVICE_ID_OR_PREFIX")]
         device: String,
+        /// Registered share id or label
+        #[arg(value_name = "ID")]
         id: Option<String>,
+        /// Override machine-local state directory
+        #[arg(long, value_name = "DIR")]
         state_dir: Option<PathBuf>,
-        timeout_ms: u64,
+        /// Revocation timeout (default: 15s)
+        #[arg(long = "timeout", value_name = "DUR", value_parser = share_session::parse_duration_ms)]
+        timeout_ms: Option<u64>,
     },
 }
 
-fn parse_peers_args(args: &[String]) -> Result<PeersAction, String> {
-    match args.first().map(String::as_str) {
-        Some("-h" | "--help" | "help") | None => Ok(PeersAction::Help),
-        Some("list") => {
-            let mut id: Option<String> = None;
-            let mut state_dir: Option<PathBuf> = None;
-            let mut json = false;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--state-dir" => {
-                        let v = args.get(i + 1).ok_or("peers list: --state-dir requires a path")?;
-                        state_dir = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--json" => {
-                        json = true;
-                        i += 1;
-                    }
-                    "-h" | "--help" => return Ok(PeersAction::Help),
-                    s if s.starts_with('-') => return Err(format!("peers list: unknown flag {s:?}")),
-                    s if id.is_none() => {
-                        id = Some(s.to_string());
-                        i += 1;
-                    }
-                    s => return Err(format!("peers list: unexpected argument {s:?}")),
-                }
-            }
-            Ok(PeersAction::List { id, state_dir, json })
-        }
-        Some("revoke") => {
-            let mut pos: Vec<String> = Vec::new();
-            let mut state_dir: Option<PathBuf> = None;
-            let mut timeout_ms = DEFAULT_CONTROL_TIMEOUT_MS;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--state-dir" => {
-                        let v = args.get(i + 1).ok_or("peers revoke: --state-dir requires a path")?;
-                        state_dir = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--timeout" => {
-                        let v = args.get(i + 1).ok_or("peers revoke: --timeout requires a duration")?;
-                        timeout_ms = share_session::parse_duration_ms(v)?;
-                        i += 2;
-                    }
-                    "-h" | "--help" => return Ok(PeersAction::Help),
-                    s if s.starts_with('-') => return Err(format!("peers revoke: unknown flag {s:?}")),
-                    s => {
-                        pos.push(s.to_string());
-                        i += 1;
-                    }
-                }
-            }
-            let (device, id) = match pos.as_slice() {
-                [dev] => (dev.clone(), None),
-                [dev, share_id] => (dev.clone(), Some(share_id.clone())),
-                [] => {
-                    return Err(
-                        "peers revoke: <device-id-or-prefix> is required".to_string()
-                    )
-                }
-                _ => return Err("peers revoke: too many positional arguments".to_string()),
-            };
-            Ok(PeersAction::Revoke {
-                device,
-                id,
-                state_dir,
-                timeout_ms,
-            })
-        }
-        Some(other) => Err(format!("unknown peers subcommand {other:?}")),
-    }
-}
-
-pub async fn cmd_peers(args: &[String]) -> i32 {
-    let action = match parse_peers_args(args) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("[riftpipe] {e}");
-            print_peers_usage();
-            return 2;
-        }
-    };
-
+pub async fn cmd_peers(args: PeersArgs) -> i32 {
     let cwd = std::env::current_dir().ok();
 
-    match action {
-        PeersAction::Help => {
-            print_peers_usage();
+    match args.command {
+        None => {
+            let _ = PeersHelpCli::command().print_help();
+            println!();
             0
         }
-        PeersAction::List {
+        Some(PeersCommand::List {
             id,
             state_dir,
             json,
-        } => match share_control::list_share_peers(id.as_deref(), state_dir.as_deref(), cwd.as_deref())
+        }) => match share_control::list_share_peers(id.as_deref(), state_dir.as_deref(), cwd.as_deref())
         {
             Ok(snap) => {
                 println!("{}", share_format::format_peers_table(&snap, json));
@@ -1792,12 +1520,13 @@ pub async fn cmd_peers(args: &[String]) -> i32 {
                 1
             }
         },
-        PeersAction::Revoke {
+        Some(PeersCommand::Revoke {
             device,
             id,
             state_dir,
             timeout_ms,
-        } => {
+        }) => {
+            let timeout_ms = timeout_ms.unwrap_or(DEFAULT_CONTROL_TIMEOUT_MS);
             match share_control::revoke_share_peer(
                 &device,
                 id.as_deref(),
@@ -1830,8 +1559,170 @@ pub async fn cmd_peers(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    use clap::error::ErrorKind;
+
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum ShareAction {
+        Help,
+        Run(Box<ShareArgs>),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum JoinAction {
+        Help,
+        Run(Box<JoinArgs>),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum SharesAction {
+        Help,
+        List {
+            json: bool,
+        },
+        Status {
+            id: Option<String>,
+            state_dir: Option<PathBuf>,
+            json: bool,
+        },
+        Stop {
+            id: Option<String>,
+            state_dir: Option<PathBuf>,
+            timeout_ms: u64,
+            keep_service: bool,
+        },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum PeersAction {
+        Help,
+        List {
+            id: Option<String>,
+            state_dir: Option<PathBuf>,
+            json: bool,
+        },
+        Revoke {
+            device: String,
+            id: Option<String>,
+            state_dir: Option<PathBuf>,
+            timeout_ms: u64,
+        },
+    }
+
+    #[derive(Parser)]
+    struct TestShareCli {
+        #[command(flatten)]
+        args: ShareCliArgs,
+    }
+
+    #[derive(Parser)]
+    struct TestJoinCli {
+        #[command(flatten)]
+        args: JoinCliArgs,
+    }
+
+    #[derive(Parser)]
+    struct TestSharesCli {
+        #[command(flatten)]
+        args: SharesArgs,
+    }
+
+    #[derive(Parser)]
+    struct TestPeersCli {
+        #[command(flatten)]
+        args: PeersArgs,
+    }
+
+    fn parse_share_args(args: &[String]) -> Result<ShareAction, String> {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push("share".to_string());
+        argv.extend_from_slice(args);
+        match TestShareCli::try_parse_from(argv) {
+            Ok(cli) => validate_share_args(cli.args).map(|a| ShareAction::Run(Box::new(a))),
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => Ok(ShareAction::Help),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn parse_join_args(args: &[String]) -> Result<JoinAction, String> {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push("join".to_string());
+        argv.extend_from_slice(args);
+        match TestJoinCli::try_parse_from(argv) {
+            Ok(cli) => validate_join_args(cli.args).map(|a| JoinAction::Run(Box::new(a))),
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => Ok(JoinAction::Help),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn parse_shares_args(args: &[String]) -> Result<SharesAction, String> {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push("shares".to_string());
+        argv.extend_from_slice(args);
+        match TestSharesCli::try_parse_from(argv) {
+            Ok(cli) => Ok(match cli.args.command {
+                None => SharesAction::Help,
+                Some(SharesCommand::List { json }) => SharesAction::List { json },
+                Some(SharesCommand::Status {
+                    id,
+                    state_dir,
+                    json,
+                }) => SharesAction::Status {
+                    id,
+                    state_dir,
+                    json,
+                },
+                Some(SharesCommand::Stop {
+                    id,
+                    state_dir,
+                    timeout_ms,
+                    keep_service,
+                }) => SharesAction::Stop {
+                    id,
+                    state_dir,
+                    timeout_ms: timeout_ms.unwrap_or(DEFAULT_CONTROL_TIMEOUT_MS),
+                    keep_service,
+                },
+            }),
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => Ok(SharesAction::Help),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn parse_peers_args(args: &[String]) -> Result<PeersAction, String> {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push("peers".to_string());
+        argv.extend_from_slice(args);
+        match TestPeersCli::try_parse_from(argv) {
+            Ok(cli) => Ok(match cli.args.command {
+                None => PeersAction::Help,
+                Some(PeersCommand::List {
+                    id,
+                    state_dir,
+                    json,
+                }) => PeersAction::List {
+                    id,
+                    state_dir,
+                    json,
+                },
+                Some(PeersCommand::Revoke {
+                    device,
+                    id,
+                    state_dir,
+                    timeout_ms,
+                }) => PeersAction::Revoke {
+                    device,
+                    id,
+                    state_dir,
+                    timeout_ms: timeout_ms.unwrap_or(DEFAULT_CONTROL_TIMEOUT_MS),
+                },
+            }),
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => Ok(PeersAction::Help),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     #[test]
