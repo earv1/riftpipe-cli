@@ -213,7 +213,7 @@ struct PipeArgs {
     command: PipeCommand,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand)]
 enum PipeCommand {
     /// Serve a file or directory over a one-shot iroh pipe
     Share {
@@ -237,6 +237,33 @@ enum PipeCommand {
         #[command(flatten)]
         common: PipeCommonArgs,
     },
+}
+
+impl std::fmt::Debug for PipeCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PipeCommand::Share {
+                file,
+                common,
+                print_ticket,
+            } => f
+                .debug_struct("Share")
+                .field("file", file)
+                .field("common", common)
+                .field("print_ticket", print_ticket)
+                .finish(),
+            PipeCommand::Join {
+                ticket: _,
+                file,
+                common,
+            } => f
+                .debug_struct("Join")
+                .field("ticket", &"[REDACTED]")
+                .field("file", file)
+                .field("common", common)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -309,7 +336,7 @@ struct HostArgs {
     common: MeshCommonArgs,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args)]
 struct ConnectArgs {
     /// `<ticket|browser-link|connection-id> <dir>` (or `<dir>` with `--accept`)
     #[arg(value_name = "ARG")]
@@ -319,6 +346,28 @@ struct ConnectArgs {
     accept: bool,
     #[command(flatten)]
     common: MeshCommonArgs,
+}
+
+impl std::fmt::Debug for ConnectArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_pos: Vec<&str> = self
+            .pos
+            .iter()
+            .enumerate()
+            .map(|(idx, val)| {
+                if !self.accept && idx == 0 {
+                    "[REDACTED]"
+                } else {
+                    val.as_str()
+                }
+            })
+            .collect();
+        f.debug_struct("ConnectArgs")
+            .field("pos", &redacted_pos)
+            .field("accept", &self.accept)
+            .field("common", &self.common)
+            .finish()
+    }
 }
 
 fn parse_where_clause(raw: &str) -> Result<(String, String), String> {
@@ -361,7 +410,7 @@ struct ServerArgs {
     command: Option<ServerCommand>,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand)]
 enum ServerCommand {
     /// Enroll a board directory with a remote server
     Add {
@@ -390,6 +439,28 @@ enum ServerCommand {
         #[arg(value_name = "DIR")]
         dir: PathBuf,
     },
+}
+
+impl std::fmt::Debug for ServerCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServerCommand::Add { dir, url, token: _ } => f
+                .debug_struct("Add")
+                .field("dir", dir)
+                .field("url", url)
+                .field("token", &"[REDACTED]")
+                .finish(),
+            ServerCommand::Remove { dir, token } => f
+                .debug_struct("Remove")
+                .field("dir", dir)
+                .field("token", &token.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            ServerCommand::Status { dir } => f
+                .debug_struct("Status")
+                .field("dir", dir)
+                .finish(),
+        }
+    }
 }
 
 /// Internal runtime options shared by `pipe`, `host`, and `connect`.
@@ -1428,6 +1499,212 @@ mod tests {
         assert_eq!(exit_code(&["share"]), 2);
         assert_eq!(exit_code(&["join"]), 2);
         assert_eq!(exit_code(&["join", "only-ticket"]), 2);
+    }
+
+    #[test]
+    fn parse_server_args_and_help() {
+        let bare = Cli::try_parse_from(["riftpipe", "server"]).unwrap();
+        let Some(Command::Server(s)) = bare.command else {
+            panic!("expected Server");
+        };
+        assert!(!s.always_on);
+        assert!(s.command.is_none());
+
+        let always_on = Cli::try_parse_from(["riftpipe", "server", "--always-on"]).unwrap();
+        let Some(Command::Server(s)) = always_on.command else {
+            panic!("expected Server");
+        };
+        assert!(s.always_on);
+        assert!(s.command.is_none());
+
+        let add = Cli::try_parse_from([
+            "riftpipe",
+            "server",
+            "add",
+            "/tmp/board",
+            "--url",
+            "https://wake.example.com",
+            "--token",
+            "secret-admin-token-1",
+        ])
+        .unwrap();
+        let Some(Command::Server(ServerArgs {
+            command: Some(ServerCommand::Add { dir, url, token }),
+            ..
+        })) = add.command
+        else {
+            panic!("expected Server Add");
+        };
+        assert_eq!(dir, PathBuf::from("/tmp/board"));
+        assert_eq!(url, "https://wake.example.com");
+        assert_eq!(token, "secret-admin-token-1");
+
+        let remove = Cli::try_parse_from([
+            "riftpipe",
+            "server",
+            "remove",
+            "/tmp/board",
+            "--token",
+            "secret-remove-token-2",
+        ])
+        .unwrap();
+        let Some(Command::Server(ServerArgs {
+            command: Some(ServerCommand::Remove { dir, token }),
+            ..
+        })) = remove.command
+        else {
+            panic!("expected Server Remove");
+        };
+        assert_eq!(dir, PathBuf::from("/tmp/board"));
+        assert_eq!(token.as_deref(), Some("secret-remove-token-2"));
+
+        let status = Cli::try_parse_from(["riftpipe", "server", "status", "/tmp/board"]).unwrap();
+        let Some(Command::Server(ServerArgs {
+            command: Some(ServerCommand::Status { dir }),
+            ..
+        })) = status.command
+        else {
+            panic!("expected Server Status");
+        };
+        assert_eq!(dir, PathBuf::from("/tmp/board"));
+
+        let help = Cli::try_parse_from(["riftpipe", "server", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(help.contains("riftpipe server"), "help was:\n{help}");
+        assert!(help.contains("Required environment"), "help was:\n{help}");
+    }
+
+    #[test]
+    fn parse_query_access_and_approve_args() {
+        let q = Cli::try_parse_from([
+            "riftpipe",
+            "query",
+            "/tmp/board",
+            "tasks",
+            "--where",
+            "status=open",
+            "--where",
+            "owner=alice",
+            "--sort",
+            "updated",
+            "--desc",
+            "--limit",
+            "10",
+        ])
+        .unwrap();
+        let Some(Command::Query(qa)) = q.command else {
+            panic!("expected Query");
+        };
+        assert_eq!(qa.dir, PathBuf::from("/tmp/board"));
+        assert_eq!(qa.table, "tasks");
+        assert_eq!(
+            qa.filters,
+            vec![
+                ("status".to_string(), "open".to_string()),
+                ("owner".to_string(), "alice".to_string()),
+            ]
+        );
+        assert_eq!(qa.sort.as_deref(), Some("updated"));
+        assert!(qa.desc);
+        assert_eq!(qa.limit, Some(10));
+        assert!(Cli::try_parse_from(["riftpipe", "query", "/tmp/board", "tasks", "--where", "noequals"]).is_err());
+
+        let acc = Cli::try_parse_from([
+            "riftpipe",
+            "access",
+            "/tmp/board",
+            "editor",
+            "--state-dir",
+            "/tmp/sd",
+        ])
+        .unwrap();
+        let Some(Command::Access(aa)) = acc.command else {
+            panic!("expected Access");
+        };
+        assert_eq!(aa.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(aa.pos, vec!["/tmp/board", "editor"]);
+
+        let app = Cli::try_parse_from([
+            "riftpipe",
+            "approve",
+            "/tmp/board",
+            "123456",
+            "--state-dir",
+            "/tmp/sd",
+        ])
+        .unwrap();
+        let Some(Command::Approve(ap)) = app.command else {
+            panic!("expected Approve");
+        };
+        assert_eq!(ap.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(ap.pos, vec!["/tmp/board", "123456"]);
+    }
+
+    #[test]
+    fn debug_redacts_secrets_in_server_pipe_and_connect() {
+        let server_add = Cli::try_parse_from([
+            "riftpipe",
+            "server",
+            "add",
+            "/tmp/board",
+            "--url",
+            "https://wake.example.com",
+            "--token",
+            "super-secret-add-token",
+        ])
+        .unwrap();
+        let dbg_add = format!("{server_add:?}");
+        assert!(
+            !dbg_add.contains("super-secret-add-token"),
+            "ServerCommand::Add Debug leaked token: {dbg_add}"
+        );
+        assert!(dbg_add.contains("[REDACTED]"), "expected redacted marker: {dbg_add}");
+
+        let server_rm = Cli::try_parse_from([
+            "riftpipe",
+            "server",
+            "remove",
+            "/tmp/board",
+            "--token",
+            "super-secret-rm-token",
+        ])
+        .unwrap();
+        let dbg_rm = format!("{server_rm:?}");
+        assert!(
+            !dbg_rm.contains("super-secret-rm-token"),
+            "ServerCommand::Remove Debug leaked token: {dbg_rm}"
+        );
+        assert!(dbg_rm.contains("[REDACTED]"), "expected redacted marker: {dbg_rm}");
+
+        let pipe_join = Cli::try_parse_from([
+            "riftpipe",
+            "pipe",
+            "join",
+            "super-secret-pipe-ticket",
+            "notes.md",
+        ])
+        .unwrap();
+        let dbg_pipe = format!("{pipe_join:?}");
+        assert!(
+            !dbg_pipe.contains("super-secret-pipe-ticket"),
+            "PipeCommand::Join Debug leaked ticket: {dbg_pipe}"
+        );
+        assert!(dbg_pipe.contains("[REDACTED]"), "expected redacted marker: {dbg_pipe}");
+
+        let connect_join = Cli::try_parse_from([
+            "riftpipe",
+            "connect",
+            "t2.super-secret-connect-ticket",
+            "/tmp/dst",
+        ])
+        .unwrap();
+        let dbg_conn = format!("{connect_join:?}");
+        assert!(
+            !dbg_conn.contains("t2.super-secret-connect-ticket"),
+            "ConnectArgs Debug leaked ticket: {dbg_conn}"
+        );
+        assert!(dbg_conn.contains("[REDACTED]"), "expected redacted marker: {dbg_conn}");
     }
 }
 

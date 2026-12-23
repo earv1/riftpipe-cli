@@ -155,7 +155,7 @@ pub struct InviteServeArgs {
     pub pkarr_relays: Vec<String>,
 }
 
-#[derive(Args, Debug, Clone)]
+#[derive(Args, Clone)]
 pub struct InviteJoinArgs {
     /// Expiring invite link (inv1.…)
     #[arg(value_name = "INV1_LINK")]
@@ -172,6 +172,18 @@ pub struct InviteJoinArgs {
     /// Custom pkarr relay URL or `none` (repeatable)
     #[arg(long = "pkarr-relay", value_name = "URL|none")]
     pub pkarr_relays: Vec<String>,
+}
+
+impl std::fmt::Debug for InviteJoinArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteJoinArgs")
+            .field("link", &"[REDACTED]")
+            .field("dir", &self.dir)
+            .field("name", &self.name)
+            .field("relay", &self.relay)
+            .field("pkarr_relays", &self.pkarr_relays)
+            .finish()
+    }
 }
 
 fn parse_positive_uses(raw: &str) -> Result<MaxUses, String> {
@@ -847,5 +859,193 @@ async fn cmd_join(args: InviteJoinArgs) -> i32 {
             eprintln!("[invite] cancelled");
             130
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Parser, Debug)]
+    struct TestInviteCli {
+        #[command(flatten)]
+        args: InviteArgs,
+    }
+
+    fn parse(argv: &[&str]) -> Result<InviteArgs, clap::Error> {
+        let mut full = vec!["invite"];
+        full.extend_from_slice(argv);
+        TestInviteCli::try_parse_from(full).map(|c| c.args)
+    }
+
+    #[test]
+    fn parse_ttl_and_uses_helpers() {
+        assert_eq!(parse_ttl_ms("500ms").unwrap(), 500);
+        assert_eq!(parse_ttl_ms("30s").unwrap(), 30_000);
+        assert_eq!(parse_ttl_ms("15m").unwrap(), 900_000);
+        assert_eq!(parse_ttl_ms("2h").unwrap(), 7_200_000);
+        assert_eq!(parse_ttl_ms("7d").unwrap(), 7 * 86_400_000);
+        assert_eq!(parse_ttl_ms("45").unwrap(), 45_000);
+        assert!(parse_ttl_ms("").is_err());
+        assert!(parse_ttl_ms("0s").is_err());
+        assert!(parse_ttl_ms("bogus").is_err());
+
+        assert_eq!(parse_positive_uses("1").unwrap(), MaxUses(Some(1)));
+        assert_eq!(parse_positive_uses("5").unwrap(), MaxUses(Some(5)));
+        assert_eq!(parse_positive_uses("unlimited").unwrap(), MaxUses(None));
+        assert_eq!(parse_positive_uses("UNLIMITED").unwrap(), MaxUses(None));
+        assert!(parse_positive_uses("0").is_err());
+        assert!(parse_positive_uses("-1").is_err());
+        assert!(parse_positive_uses("abc").is_err());
+
+        assert_eq!(parse_uses_or_unlimited("0").unwrap(), MaxUses(None));
+        assert_eq!(parse_uses_or_unlimited("unlimited").unwrap(), MaxUses(None));
+        assert_eq!(parse_uses_or_unlimited("3").unwrap(), MaxUses(Some(3)));
+        assert!(parse_uses_or_unlimited("-1").is_err());
+        assert!(parse_uses_or_unlimited("abc").is_err());
+    }
+
+    #[test]
+    fn parse_invite_create_add_list_revoke_serve_join() {
+        // create
+        let args = parse(&[
+            "create",
+            "/tmp/board",
+            "--state-dir",
+            "/tmp/sd",
+            "--ttl",
+            "2h",
+            "--max-uses",
+            "unlimited",
+            "--auto-approve",
+            "--target",
+            "alice",
+            "--title",
+            "Sprint",
+            "--by",
+            "owner",
+        ])
+        .unwrap();
+        let Some(InviteCommand::Create(c)) = args.command else {
+            panic!("expected Create");
+        };
+        assert_eq!(c.dir, Some(PathBuf::from("/tmp/board")));
+        assert_eq!(c.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(c.ttl_ms, Some(7_200_000));
+        assert_eq!(c.max_uses, Some(MaxUses(None)));
+        assert!(c.auto_approve);
+        assert_eq!(c.target.as_deref(), Some("alice"));
+        assert_eq!(c.title, "Sprint");
+        assert_eq!(c.by_name, "owner");
+
+        // add (with --max-uses alias)
+        let args = parse(&[
+            "add",
+            "notes",
+            "--state-dir",
+            "/tmp/sd",
+            "--ttl",
+            "30m",
+            "--max-uses",
+            "0",
+            "--auto-approve",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        let Some(InviteCommand::Add(a)) = args.command else {
+            panic!("expected Add");
+        };
+        assert_eq!(a.id.as_deref(), Some("notes"));
+        assert_eq!(a.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(a.ttl_ms, Some(1_800_000));
+        assert_eq!(a.max_uses, Some(MaxUses(None)));
+        assert!(a.auto_approve);
+        assert_eq!(a.format, OutputFormat::Json);
+
+        // list
+        let args = parse(&["list", "notes", "--state-dir", "/tmp/sd", "--json"]).unwrap();
+        let Some(InviteCommand::List(l)) = args.command else {
+            panic!("expected List");
+        };
+        assert_eq!(l.query.as_deref(), Some("notes"));
+        assert_eq!(l.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert!(l.json);
+
+        // revoke (modern and legacy `<dir> <invite-id>`)
+        let args = parse(&["revoke", "inv-123", "notes", "--state-dir", "/tmp/sd"]).unwrap();
+        let Some(InviteCommand::Revoke(r)) = args.command else {
+            panic!("expected Revoke");
+        };
+        assert_eq!(r.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(r.pos, vec!["inv-123", "notes"]);
+
+        let legacy = parse(&["revoke", "/tmp/board", "inv-legacy-99"]).unwrap();
+        let Some(InviteCommand::Revoke(r_legacy)) = legacy.command else {
+            panic!("expected Revoke");
+        };
+        assert!(r_legacy.state_dir.is_none());
+        assert_eq!(r_legacy.pos, vec!["/tmp/board", "inv-legacy-99"]);
+
+        // serve
+        let args = parse(&[
+            "serve",
+            "/tmp/board",
+            "--state-dir",
+            "/tmp/sd",
+            "--by",
+            "host",
+            "--approve",
+            "aa",
+            "--approve",
+            "bb",
+            "--deny",
+            "cc",
+            "--relay",
+            "https://relay.example",
+            "--pkarr-relay",
+            "https://pkarr.example",
+        ])
+        .unwrap();
+        let Some(InviteCommand::Serve(s)) = args.command else {
+            panic!("expected Serve");
+        };
+        assert_eq!(s.dir, Some(PathBuf::from("/tmp/board")));
+        assert_eq!(s.state_dir, Some(PathBuf::from("/tmp/sd")));
+        assert_eq!(s.by_name, "host");
+        assert_eq!(s.approve, vec!["aa", "bb"]);
+        assert_eq!(s.deny, vec!["cc"]);
+        assert_eq!(s.relay.as_deref(), Some("https://relay.example"));
+        assert_eq!(s.pkarr_relays, vec!["https://pkarr.example"]);
+
+        // join + Debug redaction of secret invite link
+        let secret_link = "inv1.super-secret-invite-payload";
+        let args = parse(&[
+            "join",
+            secret_link,
+            "--dir",
+            "/tmp/dev",
+            "--name",
+            "laptop",
+            "--relay",
+            "https://relay.example",
+            "--pkarr-relay",
+            "none",
+        ])
+        .unwrap();
+        let dbg = format!("{args:?}");
+        assert!(
+            !dbg.contains(secret_link),
+            "InviteArgs Debug leaked invite link: {dbg}"
+        );
+        assert!(dbg.contains("[REDACTED]"), "expected redacted marker: {dbg}");
+        let Some(InviteCommand::Join(j)) = args.command else {
+            panic!("expected Join");
+        };
+        assert_eq!(j.link, secret_link);
+        assert_eq!(j.dir, Some(PathBuf::from("/tmp/dev")));
+        assert_eq!(j.name, "laptop");
+        assert_eq!(j.relay.as_deref(), Some("https://relay.example"));
+        assert_eq!(j.pkarr_relays, vec!["none"]);
     }
 }
