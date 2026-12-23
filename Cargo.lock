@@ -3590,8 +3590,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe"
-version = "0.2.0"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.2.0#b6b649b78f194755e01f29538225c62966c4fc3f"
+version = "0.2.1"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.2.1#94fa5e8593db600374e903532334fe161f9f19d2"
 dependencies = [
  "async-trait",
  "axum",
@@ -3626,7 +3626,7 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "data-encoding",
@@ -3645,8 +3645,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-core"
-version = "0.2.0"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.2.0#b6b649b78f194755e01f29538225c62966c4fc3f"
+version = "0.2.1"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.2.1#94fa5e8593db600374e903532334fe161f9f19d2"
 dependencies = [
  "blake3",
  "chacha20poly1305",

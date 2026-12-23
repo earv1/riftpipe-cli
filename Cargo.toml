@@ -1,6 +1,6 @@
 [package]
 name = "riftpipe-cli"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Standalone generic CLI binary and server image for riftpipe (share, join, connect, pipe, server, signal)"
@@ -11,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", default-features = false, features = ["dht", "http-server", "manifest", "mesh", "server", "webrtc", "ws"] }
-riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", features = ["manifest"] }
+riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.1", default-features = false, features = ["dht", "http-server", "manifest", "mesh", "server", "webrtc", "ws"] }
+riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.1", features = ["manifest"] }
 serde_json = "1.0.150"
 tiny_http = "0.12.0"
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
