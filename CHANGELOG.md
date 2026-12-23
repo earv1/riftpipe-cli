@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1] - 2026-12-23
+
+- Switched Linux release archives to static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries (`+crt-static`, verified zero `NEEDED` dynamic libs) and updated `deploy/server.Dockerfile` to match.
+- Published unified 4-target `SHA256SUMS.txt` alongside per-archive `.sha256` files on every GitHub Release.
+- Added portable POSIX `install.sh` (`curl -fsSL https://raw.githubusercontent.com/earv1/riftpipe-cli/main/install.sh | sh`) with SHA-256 verification against `SHA256SUMS.txt`.
+- Automated `earv1/homebrew-tap` (`Formula/riftpipe.rb`) updates on stable `v*` releases (`brew install earv1/tap/riftpipe`).
+- Upgraded `riftpipe` and `riftpipe-core` dependencies to `v0.2.1` (updating `riftpipe share --format md` and `riftpipe invite add --format md` install footers to advertise Homebrew and `curl | sh`).
+
 ## [0.2.0] - 2026-12-23
 
 - Upgraded `riftpipe` and `riftpipe-core` dependencies to `v0.2.0` with `default-features = false` and explicit minimal feature selection.
