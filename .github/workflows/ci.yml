@@ -63,6 +63,22 @@ jobs:
           docker run --rm riftpipe-server:ci server --help | grep -qF 'riftpipe server'
           docker run --rm riftpipe-server:ci text | grep -qF 'converged: YES'
 
+  installer:
+    name: install.sh & formula (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck scripts
+        if: matrix.os == 'ubuntu-latest'
+        run: shellcheck install.sh deploy/render-homebrew-formula.sh tests/install_sh.sh
+      - name: Run hermetic installer & formula tests
+        run: tests/install_sh.sh
+
   workflows:
     name: actionlint
     runs-on: ubuntu-latest

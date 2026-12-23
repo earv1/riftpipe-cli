@@ -10,10 +10,10 @@
 ARG BIN_STAGE=prebuilt
 
 FROM scratch AS bin-amd64
-COPY dist/riftpipe-x86_64-unknown-linux-gnu/riftpipe /riftpipe
+COPY dist/riftpipe-x86_64-unknown-linux-musl/riftpipe /riftpipe
 
 FROM scratch AS bin-arm64
-COPY dist/riftpipe-aarch64-unknown-linux-gnu/riftpipe /riftpipe
+COPY dist/riftpipe-aarch64-unknown-linux-musl/riftpipe /riftpipe
 
 FROM bin-${TARGETARCH} AS prebuilt
 

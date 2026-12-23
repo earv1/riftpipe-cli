@@ -4,10 +4,28 @@ Standalone generic CLI binary (`riftpipe`) and server container image (`ghcr.io/
 
 ## Install
 
-Download a prebuilt archive from [Releases](https://github.com/earv1/riftpipe-cli/releases), or install from source:
+### Homebrew (macOS & Linux)
 
 ```sh
-cargo install --locked --git https://github.com/earv1/riftpipe-cli --tag v0.1.26 riftpipe-cli
+brew install earv1/tap/riftpipe
+```
+
+### Shell installer (macOS & Linux)
+
+Downloads the matching prebuilt archive, verifies it against the release `SHA256SUMS.txt`, and installs `riftpipe` into `~/.local/bin` (override with `RIFTPIPE_INSTALL_DIR` or pin a release with `RIFTPIPE_VERSION=v0.2.1`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/earv1/riftpipe-cli/main/install.sh | sh
+```
+
+### Prebuilt archives or from source
+
+Prebuilt tarballs (`aarch64-apple-darwin`, `x86_64-apple-darwin`, static `x86_64-unknown-linux-musl`, static `aarch64-unknown-linux-musl`) and unified `SHA256SUMS.txt` are published on [Releases](https://github.com/earv1/riftpipe-cli/releases).
+
+To build from source with a recent stable Rust toolchain:
+
+```sh
+cargo install --locked --git https://github.com/earv1/riftpipe-cli riftpipe-cli
 ```
 
 ## Commands
