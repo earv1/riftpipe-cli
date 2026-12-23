@@ -1,18 +1,21 @@
 name: Release
 
-# On a v* tag: build riftpipe for four targets and attach riftpipe-<target>.tar.gz (+ .sha256) to a GitHub
-# release. Linux publishes the release — as published but not Latest — the moment both Linux targets are built
-# and attached, so downstream `deploy/riftpipe.sh bin` (which only ever download a Linux archive)
-# never wait on macOS; release-macos then attaches the macOS archives once their build finishes and marks the
-# release Latest only once all four targets are attached. GitHub's hosted macOS runners occasionally fail to
-# provision ("not acquired … even after multiple attempts", the job cancelled); release-retry.yml reruns just
-# this run's failed jobs (expected: build-macos, and release-macos which it skipped) up to twice more.
+# On a v* tag: build riftpipe for four targets (macOS arm64/x86_64 and static Linux musl x86_64/arm64)
+# and attach riftpipe-<target>.tar.gz (+ .sha256) plus unified SHA256SUMS.txt to a GitHub release.
+# Linux publishes the release — as published but not Latest — the moment both Linux targets are built
+# and attached, so downstream `deploy/riftpipe.sh bin` (which only ever downloads a Linux archive)
+# never waits on macOS; release-macos then attaches the macOS archives and unified 4-target SHA256SUMS.txt
+# once their build finishes and marks the release Latest only once all four targets are attached.
+# update-homebrew-tap then renders and pushes Formula/riftpipe.rb to earv1/homebrew-tap on stable tags.
+# GitHub's hosted macOS runners occasionally fail to provision ("not acquired … even after multiple
+# attempts", the job cancelled); release-retry.yml reruns just this run's failed jobs (expected:
+# build-macos, and release-macos/update-homebrew-tap which it skipped) up to twice more.
 # release-linux is created as a draft and published only once both Linux archives are attached, so a failed
 # build or upload publishes nothing (before re-running a failed upload, delete its half-made draft: gh release
 # delete <tag>). publish-server-image builds the multi-arch (amd64/arm64) slim board-server OCI image from
-# those Linux binaries on GitHub-hosted runners and pushes it to GHCR on v* tags. A PR that edits this file
-# or deploy/server.Dockerfile builds the archives and OCI image too (no release/push), so the matrix is
-# proven before tagging.
+# those static Linux binaries on GitHub-hosted runners and pushes it to GHCR on v* tags. A PR that edits
+# this file, deploy/server.Dockerfile, install.sh, or the Homebrew formula renderer builds the full matrix,
+# smoke-tests install.sh + formula rendering, and builds the OCI image (no release/push).
 on:
   push:
     tags: ['v*']
@@ -20,6 +23,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'deploy/server.Dockerfile'
+      - 'install.sh'
+      - 'deploy/render-homebrew-formula.sh'
+      - 'tests/install_sh.sh'
   workflow_dispatch:
 
 permissions:
@@ -37,18 +43,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-22.04-arm }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Build
-        run: cargo build --release --locked --bin riftpipe --target "${{ matrix.target }}"
-      - name: Smoke test
+      - name: Install musl toolchain
         run: |
-          target/${{ matrix.target }}/release/riftpipe text | grep 'converged: YES'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build static musl binary
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --bin riftpipe --target "${{ matrix.target }}"
+      - name: Verify static linkage and smoke test
+        run: |
+          bin="target/${{ matrix.target }}/release/riftpipe"
+          file_out="$(file "$bin")"
+          echo "$file_out"
+          echo "$file_out" | grep -Eqi 'statically linked|static-pie linked'
+          if ldd "$bin" 2>&1 | grep -q '=>'; then
+            echo "ERROR: $bin has dynamic library dependencies:" >&2
+            ldd "$bin" >&2
+            exit 1
+          fi
+          "$bin" --version
+          "$bin" text | grep 'converged: YES'
       - name: Package
         run: |
           name="riftpipe-${{ matrix.target }}"
@@ -56,7 +80,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/riftpipe" "dist/$name/"
           cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: riftpipe-${{ matrix.target }}
@@ -84,6 +108,7 @@ jobs:
       - name: Smoke test (targets this runner can execute)
         if: matrix.target != 'x86_64-apple-darwin'
         run: |
+          target/${{ matrix.target }}/release/riftpipe --version
           target/${{ matrix.target }}/release/riftpipe text | grep 'converged: YES'
       - name: Package
         run: |
@@ -100,6 +125,49 @@ jobs:
             dist/riftpipe-${{ matrix.target }}.tar.gz
             dist/riftpipe-${{ matrix.target }}.tar.gz.sha256
 
+  verify-dist:
+    name: Verify install.sh & Homebrew formula (${{ matrix.os }})
+    needs: [build-linux, build-macos]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: riftpipe-*
+          path: dist
+          merge-multiple: true
+      - name: Assemble unified SHA256SUMS.txt
+        run: |
+          (cd dist && LC_ALL=C sort \
+            riftpipe-aarch64-apple-darwin.tar.gz.sha256 \
+            riftpipe-aarch64-unknown-linux-musl.tar.gz.sha256 \
+            riftpipe-x86_64-apple-darwin.tar.gz.sha256 \
+            riftpipe-x86_64-unknown-linux-musl.tar.gz.sha256 \
+            > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 4
+      - name: Smoke test install.sh against real release archives
+        run: |
+          RIFTPIPE_RELEASE_BASE_URL="file://$PWD/dist" \
+            RIFTPIPE_INSTALL_DIR="$RUNNER_TEMP/riftpipe-bin" \
+            sh install.sh
+          "$RUNNER_TEMP/riftpipe-bin/riftpipe" --version
+          "$RUNNER_TEMP/riftpipe-bin/riftpipe" text | grep 'converged: YES'
+      - name: Smoke test Homebrew formula rendering
+        run: |
+          ver="${GITHUB_REF_NAME:-v0.0.0}"
+          case "$ver" in
+            v*) ;;
+            *) ver="v0.0.0" ;;
+          esac
+          deploy/render-homebrew-formula.sh "$ver" dist/SHA256SUMS.txt > "$RUNNER_TEMP/riftpipe.rb"
+          ruby -c "$RUNNER_TEMP/riftpipe.rb"
+
   release-linux:
     name: GitHub release (Linux)
     if: startsWith(github.ref, 'refs/tags/v')
@@ -111,15 +179,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: riftpipe-*-linux-gnu
+          pattern: riftpipe-*-linux-musl
           path: dist
           merge-multiple: true
+      - name: Generate initial SHA256SUMS.txt (Linux targets)
+        run: |
+          (cd dist && LC_ALL=C sort riftpipe-*-linux-musl.tar.gz.sha256 > SHA256SUMS.txt)
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 2
       - name: Release notes from CHANGELOG.md
         run: |
           v="${GITHUB_REF_NAME#v}"
           awk -v v="$v" '/^## \[/ { p = index($0, "## [" v "]") == 1; next } p' CHANGELOG.md > notes.md
           test -s notes.md
-      - name: Create the release as a draft, with both Linux archives attached
+      - name: Create the release as a draft, with both Linux archives and SHA256SUMS.txt attached
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "riftpipe $GITHUB_REF_NAME" --notes-file notes.md dist/*
@@ -133,7 +205,7 @@ jobs:
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
 
   release-macos:
-    name: Attach macOS assets
+    name: Attach macOS assets & unified SHA256SUMS.txt
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-macos, release-linux]
     runs-on: ubuntu-latest
@@ -145,20 +217,74 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: riftpipe-*-apple-darwin
+          pattern: riftpipe-*
           path: dist
           merge-multiple: true
-      - name: Upload the macOS archives
+      - name: Build unified 4-target SHA256SUMS.txt
+        run: |
+          (cd dist && LC_ALL=C sort \
+            riftpipe-aarch64-apple-darwin.tar.gz.sha256 \
+            riftpipe-aarch64-unknown-linux-musl.tar.gz.sha256 \
+            riftpipe-x86_64-apple-darwin.tar.gz.sha256 \
+            riftpipe-x86_64-unknown-linux-musl.tar.gz.sha256 \
+            > SHA256SUMS.txt)
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 4
+      - name: Upload macOS archives and unified SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-      - name: Mark Latest once every archive (Linux + macOS, 4 targets) is attached
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/riftpipe-*-apple-darwin.tar.gz \
+            dist/riftpipe-*-apple-darwin.tar.gz.sha256 \
+            dist/SHA256SUMS.txt \
+            --clobber
+      - name: Mark Latest once every archive (4 targets + SHA256SUMS.txt) is attached
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           got="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | length')"
-          test "$got" = 8  # 4 targets, each an archive plus its .sha256
+          test "$got" = 9  # 4 targets (archive + .sha256 each) + unified SHA256SUMS.txt
           gh release edit "$GITHUB_REF_NAME" --latest
+
+  update-homebrew-tap:
+    name: Update earv1/homebrew-tap formula
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+    needs: [release-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download published SHA256SUMS.txt from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir dist
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 4
+      - name: Checkout earv1/homebrew-tap
+        uses: actions/checkout@v4
+        with:
+          repository: earv1/homebrew-tap
+          path: homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          persist-credentials: true
+      - name: Render and push Formula/riftpipe.rb
+        run: |
+          mkdir -p homebrew-tap/Formula
+          deploy/render-homebrew-formula.sh "$GITHUB_REF_NAME" dist/SHA256SUMS.txt > homebrew-tap/Formula/riftpipe.rb
+          ruby -c homebrew-tap/Formula/riftpipe.rb
+          cd homebrew-tap
+          git config user.name "earv1"
+          git config user.email "earv1@users.noreply.github.com"
+          git add Formula/riftpipe.rb
+          if git diff --cached --quiet; then
+            echo "Formula/riftpipe.rb already up to date for $GITHUB_REF_NAME"
+          else
+            git commit -m "riftpipe ${GITHUB_REF_NAME#v}"
+            git push origin HEAD:main
+          fi
 
   publish-server-image:
     name: Build & publish server OCI image
@@ -172,16 +298,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: riftpipe-*-linux-gnu
+          pattern: riftpipe-*-linux-musl
           path: dist
           merge-multiple: true
       - name: Extract Linux binaries
         run: |
-          for archive in dist/riftpipe-*-linux-gnu.tar.gz; do
+          for archive in dist/riftpipe-*-linux-musl.tar.gz; do
             tar -C dist -xzf "$archive"
           done
-          test -x dist/riftpipe-x86_64-unknown-linux-gnu/riftpipe
-          test -x dist/riftpipe-aarch64-unknown-linux-gnu/riftpipe
+          test -x dist/riftpipe-x86_64-unknown-linux-musl/riftpipe
+          test -x dist/riftpipe-aarch64-unknown-linux-musl/riftpipe
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Smoke test amd64 runtime image
